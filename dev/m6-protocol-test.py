@@ -120,7 +120,7 @@ def main():
 
             build = subprocess.run(
                 ["cargo", "test", "--locked", "--no-run", "--message-format=json"],
-                cwd=ROOT / "workbench",
+                cwd=ROOT,
                 check=True,
                 stdout=subprocess.PIPE,
                 text=True,
@@ -128,7 +128,7 @@ def main():
             test_binary = next(
                 a["executable"]
                 for a in map(json.loads, build.stdout.splitlines())
-                if a.get("executable") and a["target"]["name"] == "rune-workbench"
+                if a.get("executable") and a["target"]["name"] == "ocdesk"
             )
             test_env = dict(
                 os.environ,
@@ -138,7 +138,7 @@ def main():
             )
             subprocess.run(
                 [test_binary, "live_plan_edit_submit_and_reopen", "--ignored", "--nocapture"],
-                cwd=ROOT / "workbench",
+                cwd=ROOT,
                 check=True,
                 timeout=120,
                 env=test_env,

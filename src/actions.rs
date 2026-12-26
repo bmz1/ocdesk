@@ -1,4 +1,4 @@
-use crate::{Workbench, automations, connection, prefs, review, settings};
+use crate::{Workbench, automations, connection, inspector, prefs, review, settings};
 
 impl Workbench {
     pub(crate) fn choose_directory(&mut self, project: &str, directory: &str) {
@@ -19,6 +19,7 @@ impl Workbench {
                 )
             })
         };
+        self.inspector.clear_session(true);
         self.sync_settings_inputs();
         if let Some((server, pid, dir, sid, wake)) = reload {
             if self.settings.open {
@@ -26,7 +27,7 @@ impl Workbench {
                     .load(server.clone(), pid, dir.clone(), sid.clone(), wake.clone());
             }
             if self.review.open {
-                self.review.load(server, dir, sid, wake);
+                self.refresh_inspector();
             }
         }
     }
@@ -115,7 +116,104 @@ impl Workbench {
     pub(crate) fn toggle_review(&mut self) {
         self.review.open = !self.review.open;
         if self.review.open {
-            self.refresh_review();
+            self.refresh_inspector();
+        }
+    }
+
+    pub(crate) fn set_inspector_tab(&mut self, tab: inspector::InspectorTab) {
+        self.inspector.tab = tab;
+        self.refresh_inspector();
+    }
+
+    pub(crate) fn refresh_inspector(&mut self) {
+        let Some(live) = &self.live else { return };
+        let Some(server) = live.server() else { return };
+        let dir = live.directory().to_owned();
+        let sid = live.session().to_owned();
+        let wake = live.wake();
+        match self.inspector.tab {
+            inspector::InspectorTab::Review => self.review.load(server, dir, sid, wake),
+            inspector::InspectorTab::Subagents => {
+                if !sid.is_empty() {
+                    self.inspector.load_subagents(server, sid, wake);
+                }
+            }
+            inspector::InspectorTab::Artifacts => {
+                self.inspector.load_artifacts(server, dir, sid, wake);
+            }
+            inspector::InspectorTab::Files => {
+                let path = self.inspector.current_path.clone();
+                let query = self.inspector.file_filter.text.to_string();
+                self.inspector.load_files(server, dir, path, query, wake);
+            }
+        }
+    }
+
+    pub(crate) fn browse_inspector_dir(&mut self, rel_path: String) {
+        self.inspector.file_filter = rune::TextEdit::new("");
+        self.inspector.current_path = rel_path;
+        self.refresh_inspector();
+    }
+
+    pub(crate) fn open_inspector_file(&mut self, rel_path: String) {
+        let Some(live) = &self.live else { return };
+        let Some(server) = live.server() else { return };
+        self.inspector
+            .open_file(server, live.directory().to_owned(), rel_path, live.wake());
+    }
+
+    pub(crate) fn open_inspector_artifact(
+        &mut self,
+        artifact_id: String,
+        preferred_file: Option<String>,
+    ) {
+        let Some(live) = &self.live else { return };
+        let Some(server) = live.server() else { return };
+        self.inspector.open_artifact(
+            server,
+            live.directory().to_owned(),
+            artifact_id,
+            preferred_file,
+            live.wake(),
+        );
+    }
+
+    pub(crate) fn open_child_session(&mut self, project: &str, id: &str, dir: &str) {
+        let parent = self.live.as_ref().map(|l| {
+            (
+                l.project().to_owned(),
+                l.session().to_owned(),
+                l.directory().to_owned(),
+            )
+        });
+        let next_parent = parent.filter(|(_, ps, _)| !ps.is_empty() && ps != id);
+        let target_proj = if project.is_empty() {
+            self.live
+                .as_ref()
+                .map(|l| l.project().to_owned())
+                .unwrap_or_default()
+        } else {
+            project.to_owned()
+        };
+        if let Some(live) = &mut self.live
+            && !live.index.sessions.iter().any(|s| s.id == id)
+        {
+            live.index.sessions.push(connection::Entry {
+                id: id.to_owned(),
+                title: id.to_owned(),
+                project: target_proj.clone(),
+                directory: dir.to_owned(),
+            });
+        }
+        self.select(Some((&target_proj, Some(id))));
+        if next_parent.is_some() {
+            self.inspector.parent_session = next_parent;
+        }
+    }
+
+    pub(crate) fn return_to_parent_session(&mut self) {
+        if let Some((pp, ps, _)) = self.inspector.parent_session.take() {
+            self.select(Some((&pp, Some(&ps))));
         }
     }
 

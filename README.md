@@ -1,4 +1,4 @@
-# Rune Workbench
+# ocdesk
 
 Standalone macOS desktop client for OpenCode 2.x built with **Rune**, embedding
 OpenCode's `session-view` timeline and `opencode-kit` directly. The legacy GPUI
@@ -13,16 +13,15 @@ gateway credentials on the server side (see
 
 - OpenCode snapshot: `749499592f03a9d566f94e3a5feadb7f13cef7a8` (verified against `@opencode/cli@2.2.6`)
 - Rune: `https://github.com/anomalyco/rune` at `591bc516d500b169855c176a50eab40f38c11dec`
-- Rust: `1.99.1` (`workbench/rust-toolchain.toml`)
+- Rust: `1.99.1` (`rust-toolchain.toml`)
 - `ureq`: locked at `=3.5.0` (see [docs/embedding.md](docs/embedding.md))
 
 ## Run
 
-Run from `workbench/`:
+Run from the repository root:
 
 ```sh
 # Local fixture mode (no server needed)
-cd workbench
 cargo run --locked
 
 # Auto-discover a running local OpenCode 2.x server
@@ -38,8 +37,7 @@ cargo run --locked
 Headless screenshot / element-tree capture:
 
 ```sh
-cd workbench
-cargo run --locked -- --snap /tmp/workbench.png --tree /tmp/workbench.json --size 1080x720 --scale 2
+cargo run --locked -- --snap /tmp/ocdesk.png --tree /tmp/ocdesk.json --size 1080x720 --scale 2
 ```
 
 ## Shortcuts
@@ -50,13 +48,12 @@ cargo run --locked -- --snap /tmp/workbench.png --tree /tmp/workbench.json --siz
 ## Verification
 
 ```sh
-cd workbench
 cargo fmt --all -- --check
 cargo check --locked
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 
-# From the repo root against pinned opencode 2.2.6
+# Against pinned opencode 2.2.6
 python3 dev/m3-protocol-test.py /path/to/opencode2 --workbench --stream
 python3 dev/m4-protocol-test.py /path/to/opencode2
 python3 dev/m6-protocol-test.py /path/to/opencode2
