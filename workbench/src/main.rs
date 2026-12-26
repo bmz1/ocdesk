@@ -2,6 +2,7 @@ mod composer;
 mod connection;
 mod models;
 mod permissions;
+mod plan_view;
 mod sessions;
 mod stream;
 mod tools;
@@ -374,6 +375,129 @@ fn tools_panel(live: &Sessions, turn: &turn::Turn, p: &session_view::palette::Pa
     panel
 }
 
+fn plan_panel(live: &Sessions, turn: &turn::Turn, p: &session_view::palette::Pal) -> El {
+    let mut panel = col()
+        .key("plan-panel")
+        .w_full()
+        .max_h(260.)
+        .scroll(rune::ScrollSpec {
+            stick_bottom: false,
+        })
+        .padding(8.)
+        .gap(8.)
+        .fill(p.bg_deep)
+        .radius(6.);
+    let can_send =
+        live.online && turn.model_ready() && !turn.phase.busy() && turn.pending.is_none();
+    for entry in turn.plans.active() {
+        let status = match &entry.submit {
+            plan_view::SubmitState::Draft if entry.dirty => "Draft · unsent local edits",
+            plan_view::SubmitState::Draft => "Draft",
+            plan_view::SubmitState::Submitting(_) => "Submitting…",
+            plan_view::SubmitState::Submitted => "Submitted",
+        };
+        let mut card = col()
+            .key(format!("plan-{}", entry.view_id))
+            .w_full()
+            .padding(8.)
+            .gap(6.)
+            .fill(p.layer1)
+            .radius(6.)
+            .child(
+                text(format!(
+                    "{} (rev {})  ·  {status}",
+                    entry.title, entry.revision
+                ))
+                .font(rune::TextStyle::new(13., 600.))
+                .color(p.text),
+            );
+        let len = entry.tasks.len();
+        for (idx, task) in entry.tasks.iter().enumerate() {
+            let mut item = row()
+                .key(format!("plan-{}-task-{}", entry.view_id, task.id))
+                .w_full()
+                .gap(6.)
+                .center_y()
+                .child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .child(text(format!("{}. {}", idx + 1, task.title)).color(p.text))
+                        .children(
+                            (!task.detail.is_empty())
+                                .then(|| text(task.detail.clone()).color(p.muted)),
+                        ),
+                );
+            if entry.can_reorder && !entry.is_locked() {
+                let up_vid = entry.view_id.clone();
+                let down_vid = entry.view_id.clone();
+                let mut up = col()
+                    .key(format!("plan-{}-up-{}", entry.view_id, task.id))
+                    .padding(4.)
+                    .radius(4.)
+                    .fill(if idx > 0 { p.pressed } else { p.bg_deep })
+                    .child(text("↑").color(if idx > 0 { p.text } else { p.muted }));
+                if idx > 0 {
+                    up = up.on_press(move |s: &mut Workbench, _: &mut Tx| {
+                        if let Some(live) = &mut s.live {
+                            live.move_plan_task(&up_vid, idx, -1);
+                        }
+                    });
+                }
+                let mut down = col()
+                    .key(format!("plan-{}-down-{}", entry.view_id, task.id))
+                    .padding(4.)
+                    .radius(4.)
+                    .fill(if idx + 1 < len { p.pressed } else { p.bg_deep })
+                    .child(text("↓").color(if idx + 1 < len { p.text } else { p.muted }));
+                if idx + 1 < len {
+                    down = down.on_press(move |s: &mut Workbench, _: &mut Tx| {
+                        if let Some(live) = &mut s.live {
+                            live.move_plan_task(&down_vid, idx, 1);
+                        }
+                    });
+                }
+                item = item.child(up).child(down);
+            }
+            card = card.child(item);
+        }
+        if entry.can_submit && !entry.is_locked() {
+            let vid = entry.view_id.clone();
+            let rev = entry.revision;
+            let mut submit = col()
+                .key(format!("plan-submit-{}-{}", entry.view_id, entry.revision))
+                .padding(6.)
+                .radius(6.)
+                .fill(if can_send { p.pressed } else { p.bg_deep })
+                .child(text("Submit reviewed plan").color(if can_send { p.text } else { p.muted }));
+            if can_send {
+                submit = submit.on_press(move |s: &mut Workbench, _: &mut Tx| {
+                    if let Some(live) = &mut s.live {
+                        live.submit_plan(&vid, rev);
+                    }
+                });
+            }
+            card = card.child(submit);
+        }
+        panel = panel.child(card);
+    }
+    for (idx, fb) in turn.plans.fallbacks.iter().enumerate() {
+        panel = panel.child(
+            col()
+                .key(format!("plan-fallback-{idx}"))
+                .w_full()
+                .padding(8.)
+                .gap(4.)
+                .fill(p.layer1)
+                .radius(6.)
+                .child(text(fb.reason.clone()).color(p.text))
+                .child(text(fb.text.clone()).color(p.muted)),
+        );
+    }
+    panel
+}
+
 fn handle_key(s: &mut Workbench, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == Key::Escape {
         if s.view.diagram.is_open() {
@@ -568,7 +692,22 @@ fn render(s: &Workbench, cx: &mut Cx<Workbench>) -> El {
                     let phase = turn.map_or(&turn::Phase::Idle, |t| &t.phase);
                     let count = turn.map_or(0, |t| t.permissions.len());
                     let tool_count = turn.map_or(0, |t| t.tools.len());
+                    let has_plan = turn.is_some_and(|t| t.plans.has_any());
                     let mut bar = row().gap(12.).child(text(phase.label()).color(p.muted));
+                    if has_plan {
+                        let label = if live.show_plan {
+                            "Hide plan"
+                        } else {
+                            "Show plan"
+                        };
+                        bar = bar.child(text(label).key("plan-toggle").color(p.text).on_press(
+                            |s: &mut Workbench, _: &mut Tx| {
+                                if let Some(live) = &mut s.live {
+                                    live.show_plan = !live.show_plan;
+                                }
+                            },
+                        ));
+                    }
                     if tool_count > 0 || live.show_tools {
                         let label = if live.show_tools {
                             format!("Hide tools ({tool_count})")
@@ -605,6 +744,11 @@ fn render(s: &Workbench, cx: &mut Cx<Workbench>) -> El {
                         .children(
                             turn.and_then(|t| t.permissions.notice)
                                 .map(|msg| text(msg).key("permission-notice").color(p.muted)),
+                        )
+                        .children(
+                            (live.show_plan && has_plan)
+                                .then(|| turn.map(|t| plan_panel(live, t, p)))
+                                .flatten(),
                         )
                         .children(
                             live.show_tools

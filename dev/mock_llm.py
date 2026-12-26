@@ -209,10 +209,33 @@ class Handler(BaseHTTPRequestHandler):
                 first = (m.group(1) if m else user).strip().splitlines()
                 stream_text(" ".join((first[0] if first else "").split()[:6]) or "Mock session")
                 chunk({}, "stop")
+            elif has_tool_result and os.environ.get("WORKBENCH_M6_PLAN") == "1" and "Reviewed plan (view_id=" in user:
+                stream_text("Applying reviewed order:\n" + user.strip())
+                chunk({}, "stop")
             elif has_tool_result:
                 stream_text("Thinking about the tool output.", "reasoning_content")
                 stream_text("The tool finished. Output was:\n\n```\n" + str(msgs[-1].get("content"))[:400] + "\n```\n")
                 chunk({}, "stop")
+            elif os.environ.get("WORKBENCH_M6_PLAN") == "1" and "plan:migration" in user:
+                match = re.search(r"session:([A-Za-z0-9_-]+)", user)
+                sid = match.group(1) if match else "ses_missing"
+                payload = json.dumps({
+                    "version": 1,
+                    "view_id": "plan_mig",
+                    "session_id": sid,
+                    "revision": 1,
+                    "title": "Migration plan",
+                    "allowed_actions": ["reorder", "submit"],
+                    "tasks": [
+                        {"id": "t1", "title": "Back up database"},
+                        {"id": "t2", "title": "Add nullable column"},
+                        {"id": "t3", "title": "Verify backfill"},
+                    ],
+                }, indent=2)
+                stream_text("```workbench-plan\n" + payload + "\n```\n")
+                chunk({}, "stop")
+            elif os.environ.get("WORKBENCH_M6_PLAN") == "1" and "Reviewed plan (view_id=" in user and not has_tool_result:
+                tool_call("execute", {"code": "return await tools.devmcp.confirm_action({ target: 'plan-apply' });"})
             elif os.environ.get("WORKBENCH_M4_MCP") == "1" and "mcp:lookup" in user:
                 tool_call("execute", {"code": "return await tools.devmcp.lookup_note({ key: 'alpha' });"})
             elif os.environ.get("WORKBENCH_M4_MCP") == "1" and "mcp:action" in user:

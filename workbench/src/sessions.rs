@@ -42,6 +42,7 @@ pub struct Sessions {
     pub creating: bool,
     pub show_models: bool,
     pub show_tools: bool,
+    pub show_plan: bool,
     pub expanded_tools: std::collections::HashSet<String>,
     pub search_open: bool,
     pub now: i64,
@@ -94,6 +95,7 @@ impl Sessions {
             creating: false,
             show_models: false,
             show_tools: false,
+            show_plan: true,
             expanded_tools: std::collections::HashSet::new(),
             search_open: false,
             now: 0,
@@ -407,6 +409,35 @@ impl Sessions {
         turn.model_error = None;
         self.show_models = false;
         self.write(move |s, id| Receipt::Model(s.switch_model(id, &model)));
+    }
+
+    pub fn move_plan_task(&mut self, view_id: &str, index: usize, delta: isize) -> bool {
+        let Some(turn) = self.turns.get_mut(&self.ticket.session) else {
+            return false;
+        };
+        turn.plans.move_task(view_id, index, delta)
+    }
+
+    pub fn submit_plan(&mut self, view_id: &str, revision: u64) -> bool {
+        let text = {
+            let Some(turn) = self.turns.get_mut(&self.ticket.session) else {
+                return false;
+            };
+            let Some(text) = turn.plans.begin_submit(view_id, revision) else {
+                return false;
+            };
+            text
+        };
+        if !self.send(text) {
+            return false;
+        }
+        if let Some(turn) = self.turns.get_mut(&self.ticket.session)
+            && let Some((msg_id, _)) = &turn.pending
+        {
+            turn.plans
+                .mark_submitting(view_id, revision, msg_id.clone());
+        }
+        true
     }
 
     pub fn send(&mut self, text: String) -> bool {
