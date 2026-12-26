@@ -3,6 +3,7 @@ mod automations;
 mod composer;
 mod composer_extras;
 mod connection;
+mod inspector;
 mod models;
 mod permissions;
 mod plan_view;
@@ -54,6 +55,7 @@ struct Workbench {
     extras: composer_extras::ComposerExtras,
     settings: settings::Settings,
     review: review::ReviewState,
+    inspector: inspector::InspectorState,
     automations: automations::AutomationsState,
     prefs: prefs::Prefs,
     os: prefs::OsHandles,
@@ -140,7 +142,7 @@ fn handle_key(s: &mut Workbench, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
         && ev.mods.shift
         && !ev.mods.alt
         && !ev.mods.ctrl
-        && matches!(&ev.key, Key::Text(ch) if ch.eq_ignore_ascii_case("d"))
+        && matches!(&ev.key, Key::Text(ch) if ch.eq_ignore_ascii_case("d") || ch.eq_ignore_ascii_case("i"))
     {
         s.toggle_review();
         return true;
@@ -161,6 +163,7 @@ fn handle_key(s: &mut Workbench, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
         || s.automations.name.is_composing()
         || s.automations.prompt.is_composing()
         || s.automations.when_value.is_composing()
+        || s.inspector.file_filter.is_composing()
     {
         return false;
     }
@@ -266,6 +269,11 @@ impl Workbench {
     }
 
     fn select(&mut self, selection: Option<(&str, Option<&str>)>) {
+        let prev_dir = self
+            .live
+            .as_ref()
+            .map(|l| l.directory().to_owned())
+            .unwrap_or_default();
         let Some(live) = &mut self.live else { return };
         self.talk = None;
         self.view = ViewState::default();
@@ -274,18 +282,13 @@ impl Workbench {
             Some((project, id)) => live.choose(project, id),
             None => live.retry(),
         }
+        let next_dir = live.directory().to_owned();
         self.drafts.select(live.project(), live.session());
+        self.inspector
+            .clear_session(!connection::same_dir(&prev_dir, &next_dir));
         self.sync_settings_inputs();
-        if self.review.open
-            && let Some(live) = &self.live
-            && let Some(server) = live.server()
-        {
-            self.review.load(
-                server,
-                live.directory().to_owned(),
-                live.session().to_owned(),
-                live.wake(),
-            );
+        if self.review.open {
+            self.refresh_inspector();
         }
     }
 }
@@ -359,7 +362,7 @@ fn render(s: &Workbench, cx: &mut Cx<Workbench>) -> El {
                                         .map(|live| ui::bottom_lane(s, live, p)),
                                 ),
                         )
-                        .children(s.review.open.then(|| ui::review_panel(s, p))),
+                        .children(s.review.open.then(|| ui::inspector_panel(s, p))),
                 ),
         )
         .children(session_view::overlays(s, p, cx))
@@ -372,6 +375,7 @@ fn poll(s: &mut Workbench, now: f64, tx: &mut Tx) -> bool {
     let mut changed = s.update();
     changed |= s.extras.poll();
     changed |= s.review.poll();
+    changed |= s.inspector.poll();
     let (settings_changed, applied) = s.settings.poll();
     changed |= settings_changed;
     if let Some(a) = applied {
@@ -402,6 +406,7 @@ fn workbench() -> Workbench {
         extras: Default::default(),
         settings: Default::default(),
         review: Default::default(),
+        inspector: Default::default(),
         automations: Default::default(),
         prefs: Default::default(),
         os: Default::default(),

@@ -32,27 +32,20 @@ jobs:
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: workbench
 
       - name: Format
-        working-directory: workbench
         run: cargo fmt --all -- --check
 
       - name: Check
-        working-directory: workbench
         run: cargo check --locked
 
       - name: Clippy
-        working-directory: workbench
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Unit and UI tests
-        working-directory: workbench
         run: cargo test --workspace --locked
 
       - name: Build
-        working-directory: workbench
         run: cargo build --locked
 
       # End-to-end against pinned OpenCode with deterministic mock LLM and MCP server.

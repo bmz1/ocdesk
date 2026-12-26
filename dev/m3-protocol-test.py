@@ -131,10 +131,10 @@ def main():
                     # XDG_STATE_HOME for their own toolchain configuration.
                     build = subprocess.run(
                         ["cargo", "test", "--locked", "--no-run", "--message-format=json"],
-                        cwd=ROOT / "workbench", check=True, stdout=subprocess.PIPE, text=True,
+                        cwd=ROOT, check=True, stdout=subprocess.PIPE, text=True,
                     )
                     test_binary = next(a["executable"] for a in map(json.loads, build.stdout.splitlines())
-                                       if a.get("executable") and a["target"]["name"] == "rune-workbench")
+                                       if a.get("executable") and a["target"]["name"] == "ocdesk")
                     for endpoint in (base, "discover"):
                         client = dict(os.environ, WORKBENCH_SERVER=endpoint, WORKBENCH_EXPECTED=str(expected),
                                       XDG_STATE_HOME=str(state.parent), OPENCODE_DESKTOP_SERVER_CHANNEL="default")
@@ -143,11 +143,11 @@ def main():
                             client["OPENCODE_SERVER_PASSWORD"] = env["OPENCODE_SERVER_PASSWORD"]
                         subprocess.run(
                             [test_binary, "live_history", "--ignored", "--nocapture"],
-                            cwd=ROOT / "workbench", check=True, timeout=300, env=client,
+                            cwd=ROOT, check=True, timeout=300, env=client,
                         )
                     if "--stream" in sys.argv[2:]:
                         from workbench_stream import exercise
-                        exercise(test_binary, ROOT / "workbench", base, env["OPENCODE_SERVER_PASSWORD"], work)
+                        exercise(test_binary, ROOT, base, env["OPENCODE_SERVER_PASSWORD"], work)
                         # Exercise the mock endpoint independently of the picker.
                         blocked = urllib.request.Request(
                             f"http://127.0.0.1:{mock_port}/v1/chat/completions",

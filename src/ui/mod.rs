@@ -1,5 +1,6 @@
 mod automations;
 mod composer_popovers;
+mod inspector;
 mod model_picker;
 mod permission;
 mod plan;
@@ -10,8 +11,8 @@ mod tools;
 
 pub use automations::automations_modal;
 pub use composer_popovers::{agent_picker_chip, attachment_chips};
+pub use inspector::inspector_panel;
 pub use model_picker::model_picker_chip;
-pub use review::review_panel;
 pub use settings::settings_modal;
 pub use sidebar::{fixture_sidebar, sidebar};
 
@@ -163,7 +164,12 @@ pub fn top_header(s: &Workbench, live: Option<&Sessions>, p: &Pal) -> El {
         .map(|pr| pr.title.clone());
     let has_dir = !live.directory().is_empty();
     let has_session = !live.session().is_empty();
+    let has_parent = s.inspector.parent_session.is_some();
     header
+        .children(has_parent.then(|| {
+            subtle_chip_btn("back-parent", "← Parent".into(), false, p)
+                .on_press(|s: &mut Workbench, _: &mut Tx| s.return_to_parent_session())
+        }))
         .children(session_title.map(|title| {
             text(title)
                 .font(HEADER_TITLE)
@@ -202,7 +208,7 @@ pub fn top_header(s: &Workbench, live: Option<&Sessions>, p: &Pal) -> El {
             )
         }))
         .child(
-            subtle_chip_btn("review-toggle", "Review".into(), s.review.open, p)
+            subtle_chip_btn("inspector-toggle", "Inspector".into(), s.review.open, p)
                 .on_press(|s: &mut Workbench, _: &mut Tx| s.toggle_review()),
         )
         .child(

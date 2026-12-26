@@ -159,6 +159,30 @@ impl Server {
         serde_json::from_slice(&bytes).map_err(|_| Failure::Incompatible)
     }
 
+    pub(crate) fn get_text(&self, path: &str, max_bytes: usize) -> Result<String, Failure> {
+        let mut req = self.agent.get(format!("http://{}{path}", self.address));
+        if let Some(auth) = &self.auth {
+            req = req.header("Authorization", auth);
+        }
+        let mut res = req.call().map_err(Failure::http)?;
+        if !res.status().is_success() {
+            return Err(Failure::Incompatible);
+        }
+        let bytes = res
+            .body_mut()
+            .with_config()
+            .limit(max_bytes as u64)
+            .read_to_vec()
+            .map_err(|e| match e {
+                ureq::Error::BodyExceedsLimit(_) => Failure::TooLarge,
+                _ => Failure::Offline,
+            })?;
+        if bytes.contains(&0) {
+            return Err(Failure::Incompatible);
+        }
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
     fn pages(
         &self,
         path: &str,
