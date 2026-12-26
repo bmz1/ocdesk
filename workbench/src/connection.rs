@@ -25,9 +25,15 @@ impl Failure {
 }
 
 pub struct Server {
-    address: SocketAddr,
+    pub address: SocketAddr,
+    stream_server: opencode_kit::client::Server,
     auth: Option<String>,
     agent: ureq::Agent,
+}
+pub struct Project {
+    pub id: String,
+    pub title: String,
+    pub directory: String,
 }
 pub struct Entry {
     pub id: String,
@@ -35,7 +41,7 @@ pub struct Entry {
     pub project: String,
 }
 pub struct Index {
-    pub projects: Vec<Entry>,
+    pub projects: Vec<Project>,
     pub sessions: Vec<Entry>,
 }
 
@@ -62,6 +68,8 @@ impl Server {
         } else {
             (address(base)?, env::var("OPENCODE_SERVER_PASSWORD").ok())
         };
+        let stream_server = opencode_kit::client::Server::anonymous(&format!("http://{addr}"))
+            .with_password(password.as_deref().unwrap_or(""));
         let auth = password
             .filter(|p| !p.is_empty())
             .map(|p| format!("Basic {}", STANDARD.encode(format!("opencode:{p}"))));
@@ -73,6 +81,7 @@ impl Server {
             .into();
         let server = Self {
             address: addr,
+            stream_server,
             auth,
             agent,
         };
@@ -156,10 +165,10 @@ impl Server {
                 .filter(|s| !s.is_empty())
                 .unwrap_or(&id)
                 .to_owned();
-            projects.push(Entry {
+            projects.push(Project {
                 id,
                 title,
-                project: String::new(),
+                directory: p["canonical"].as_str().unwrap_or_default().into(),
             });
         }
         let mut sessions = Vec::new();
@@ -169,6 +178,7 @@ impl Server {
             |page| {
                 for s in page["data"].as_array().unwrap() {
                     let id = required(&s["id"])?;
+                    validate(id)?;
                     let project = required(&s["projectID"])?;
                     sessions.push(Entry {
                         id: id.into(),
@@ -187,18 +197,112 @@ impl Server {
     }
 
     pub fn history(&self, id: &str) -> Result<Transcript, Failure> {
-        if id.is_empty()
-            || !id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-        {
-            return Err(Failure::Incompatible);
-        }
+        validate(id)?;
         let mut messages = Vec::new();
         self.pages(&format!("/api/session/{id}/message"), "order=asc", |page| {
             messages.extend(parse_messages(page));
             Ok(())
         })?;
         Ok(Transcript::new(id.to_owned(), messages))
+    }
+}
+
+fn validate(id: &str) -> Result<(), Failure> {
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        Err(Failure::Incompatible)
+    } else {
+        Ok(())
+    }
+}
+
+pub struct Snapshot {
+    pub talk: Transcript,
+    pub active: bool,
+    pub permissions: Vec<Value>,
+    pub inbox: Vec<Value>,
+}
+
+impl Server {
+    pub fn events(&self, wake: rune::Waker) -> crate::stream::Stream {
+        crate::stream::Stream::new(self.stream_server.clone(), wake)
+    }
+
+    pub fn snapshot(&self, id: &str) -> Result<Snapshot, Failure> {
+        let talk = self.history(id)?;
+        let active = self.get("/api/session/active")?["data"]
+            .as_object()
+            .ok_or(Failure::Incompatible)?
+            .contains_key(id);
+        let list = |name: &str| {
+            self.get(&format!("/api/session/{id}/{name}"))?["data"]
+                .as_array()
+                .cloned()
+                .ok_or(Failure::Incompatible)
+        };
+        Ok(Snapshot {
+            talk,
+            active,
+            permissions: list("permission")?,
+            inbox: list("inbox")?,
+        })
+    }
+
+    fn post(&self, path: &str, body: Value) -> Result<Value, Failure> {
+        let mut req = self
+            .agent
+            .post(format!("http://{}{path}", self.address))
+            .header("Content-Type", "application/json");
+        if let Some(auth) = &self.auth {
+            req = req.header("Authorization", auth);
+        }
+        let mut response = req.send(body.to_string().as_bytes()).map_err(|e| match e {
+            ureq::Error::StatusCode(401 | 403) => Failure::Unauthorized,
+            _ => Failure::Offline,
+        })?;
+        if !response.status().is_success() {
+            return Err(Failure::Incompatible);
+        }
+        let bytes = response
+            .body_mut()
+            .read_to_vec()
+            .map_err(|_| Failure::Offline)?;
+        serde_json::from_slice(&bytes).map_err(|_| Failure::Incompatible)
+    }
+    pub fn create(&self, directory: &str) -> Result<Entry, Failure> {
+        let response = self.post(
+            "/api/session",
+            serde_json::json!({"location":{"directory":directory}}),
+        )?;
+        let s = &response["data"];
+        let id = required(&s["id"])?;
+        validate(id)?;
+        Ok(Entry {
+            id: id.into(),
+            project: required(&s["projectID"])?.into(),
+            title: "New session".into(),
+        })
+    }
+    pub fn prompt(&self, session: &str, id: &str, text: &str) -> Result<(), Failure> {
+        let result = self.post(
+            &format!("/api/session/{session}/prompt"),
+            serde_json::json!({"id":id,"text":text}),
+        )?;
+        if result["data"]["id"] == id {
+            Ok(())
+        } else {
+            Err(Failure::Incompatible)
+        }
+    }
+    pub fn stop(&self, session: &str) -> Result<bool, Failure> {
+        self.post(
+            &format!("/api/session/{session}/interrupt"),
+            serde_json::json!({}),
+        )?["interrupted"]
+            .as_bool()
+            .ok_or(Failure::Incompatible)
     }
 }

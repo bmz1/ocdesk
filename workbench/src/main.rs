@@ -1,5 +1,8 @@
+mod composer;
 mod connection;
 mod sessions;
+mod stream;
+mod turn;
 use opencode_kit::model::{Transcript, parse_messages};
 use rune::{App, AppSpec, Cx, El, Key, Tx, col, row, text};
 use rune_knobs::Knobs;
@@ -36,6 +39,7 @@ fn fixture() -> Transcript {
 struct Workbench {
     talk: Option<Transcript>,
     live: Option<Sessions>,
+    drafts: composer::Drafts,
     wake: Option<rune::Waker>,
     headless: bool,
     base_ms: i64,
@@ -53,6 +57,12 @@ impl TimelineHost for Workbench {
     }
     fn now_ms(&self) -> i64 {
         self.base_ms + (self.clock * 1000.0) as i64
+    }
+    fn is_session_live(&self, id: &str) -> bool {
+        self.live
+            .as_ref()
+            .and_then(|l| l.turns.get(id))
+            .is_some_and(|t| t.phase.busy())
     }
     fn active_session_id(&self) -> Option<&str> {
         self.talk.as_ref().map(|t| t.session.as_str())
@@ -80,7 +90,15 @@ fn sidebar(live: &Sessions, p: &session_view::palette::Pal) -> El {
                 .color(p.text),
         )
         .child(text(format!("OpenCode {}", live.version)).color(p.muted))
-        .child(text(live.status).color(p.text));
+        .child(text(live.status).color(p.text))
+        .child(
+            text(if live.online {
+                "Events connected"
+            } else {
+                "Events offline"
+            })
+            .color(p.muted),
+        );
     let button = |key: String, title: String, active: bool| {
         col()
             .key(key)
@@ -105,6 +123,21 @@ fn sidebar(live: &Sessions, p: &session_view::palette::Pal) -> El {
                 live.project() == id,
             )
             .on_press(move |s: &mut Workbench, _: &mut Tx| s.select(Some((&id, None)))),
+        );
+    }
+    if !live.project().is_empty() {
+        list = list.child(
+            button(
+                "new-session".into(),
+                if live.creating {
+                    "Creating…"
+                } else {
+                    "+ New session"
+                }
+                .into(),
+                false,
+            )
+            .on_press(|s: &mut Workbench, _: &mut Tx| s.live.as_mut().unwrap().create()),
         );
     }
     list = list.child(text("RECENT SESSIONS").color(p.muted));
@@ -145,6 +178,26 @@ impl Workbench {
         }
     }
 
+    fn update(&mut self) -> bool {
+        let now = self.now_ms();
+        let Some(live) = &mut self.live else {
+            return false;
+        };
+        live.now = now;
+        let prior = live.address;
+        let changed = live.poll(&mut self.talk);
+        if prior.is_some() && live.address != prior {
+            self.drafts = Default::default();
+        }
+        if live.stream.is_none() && !live.version.is_empty() {
+            live.subscribe()
+        }
+        if changed {
+            self.drafts.select(live.project(), live.session());
+        }
+        changed
+    }
+
     fn select(&mut self, selection: Option<(&str, Option<&str>)>) {
         let Some(live) = &mut self.live else { return };
         self.talk = None;
@@ -154,6 +207,7 @@ impl Workbench {
             Some((project, id)) => live.choose(project, id),
             None => live.retry(),
         }
+        self.drafts.select(live.project(), live.session());
     }
 }
 
@@ -210,6 +264,9 @@ fn render(s: &Workbench, cx: &mut Cx<Workbench>) -> El {
                 .min_w(0.0)
                 .h_full()
                 .child(match &s.talk {
+                    Some(t) if s.live.is_some() => {
+                        session_view::timeline_area(s, p, &t.session, Some(t), vec![], None)
+                    }
                     Some(t) if !t.messages.is_empty() => {
                         session_view::read_only(s, p, &t.session, Some(t))
                     }
@@ -218,14 +275,38 @@ fn render(s: &Workbench, cx: &mut Cx<Workbench>) -> El {
                             text(s.live.as_ref().map_or("Empty", |l| l.status)).color(p.muted),
                         )
                     }
-                }),
+                })
+                .children(s.live.as_ref().filter(|_| s.talk.is_some()).map(|live| {
+                    let turn = live.turn();
+                    let phase = turn.map_or(&turn::Phase::Idle, |t| &t.phase);
+                    let count = turn.map_or(0, |t| t.permissions.len());
+                    let mut bar = row().gap(12.).child(text(phase.label()).color(p.muted));
+                    if count > 0 {
+                        bar = bar.child(text(format!("{count} pending permissions")).color(p.text))
+                    }
+                    if *phase == turn::Phase::Retry {
+                        bar = bar.child(text("Retry prompt").color(p.text).on_press(
+                            |s: &mut Workbench, _: &mut Tx| s.live.as_mut().unwrap().retry_prompt(),
+                        ))
+                    }
+                    if *phase == turn::Phase::Running {
+                        bar = bar.child(text("Stop").color(p.text).on_press(
+                            |s: &mut Workbench, _: &mut Tx| s.live.as_mut().unwrap().stop(),
+                        ))
+                    }
+                    col()
+                        .w_full()
+                        .center()
+                        .child(bar)
+                        .child(session_view::composer::dock(s, p))
+                })),
         )
         .children(session_view::overlays(s, p, cx))
 }
 
 fn poll(s: &mut Workbench, now: f64, tx: &mut Tx) -> bool {
     s.clock = now;
-    let changed = s.live.as_mut().is_some_and(|l| l.poll(&mut s.talk));
+    let changed = s.update();
     changed | session_view::poll(s, now, tx)
 }
 
@@ -233,6 +314,7 @@ fn workbench() -> Workbench {
     Workbench {
         talk: Some(fixture()),
         live: None,
+        drafts: Default::default(),
         wake: None,
         headless: false,
         base_ms: NOW,

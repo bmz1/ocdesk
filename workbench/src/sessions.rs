@@ -1,5 +1,12 @@
 use crate::connection::{Failure, Index, Server};
+use crate::{
+    connection::Snapshot,
+    stream::{Event, Projection, Stream},
+    turn::{Phase, Receipt, Turn},
+};
+use opencode_kit::client::Incoming;
 use opencode_kit::model::Transcript;
+use std::collections::HashMap;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU64, Ordering},
@@ -9,7 +16,7 @@ use std::sync::{
 enum Update {
     Connected(Arc<Server>, String),
     Listed(Index),
-    Loaded(Box<Transcript>),
+    Loaded(Box<Snapshot>),
 }
 type ResultMessage = Result<Update, Failure>;
 
@@ -24,6 +31,16 @@ type Job = Box<dyn FnOnce() -> ResultMessage + Send>;
 
 pub struct Sessions {
     base: String,
+    wake: rune::Waker,
+    pub stream: Option<Stream>,
+    pub online: bool,
+    pub address: Option<std::net::SocketAddr>,
+    pub turns: HashMap<String, Turn>,
+    projection: Projection,
+    writes: mpsc::Sender<(Ticket, Receipt)>,
+    receipts: mpsc::Receiver<(Ticket, Receipt)>,
+    pub creating: bool,
+    pub now: i64,
     jobs: mpsc::Sender<(Ticket, Job)>,
     results: mpsc::Receiver<(Ticket, ResultMessage)>,
     generation: Arc<AtomicU64>,
@@ -59,8 +76,19 @@ impl Sessions {
                 }
             });
         }
+        let (writes, receipts) = mpsc::channel();
         Self {
             base,
+            wake,
+            stream: None,
+            online: false,
+            address: None,
+            turns: HashMap::new(),
+            projection: Projection::default(),
+            writes,
+            receipts,
+            creating: false,
+            now: 0,
             jobs,
             results,
             generation,
@@ -109,6 +137,16 @@ impl Sessions {
 
     pub fn retry(&mut self) {
         let base = self.base.clone();
+        self.stream = None;
+        self.online = false;
+        self.projection = Projection::default();
+        for turn in self.turns.values_mut() {
+            if turn.pending.is_some() {
+                turn.phase = Phase::Checking
+            }
+        }
+        (self.writes, self.receipts) = mpsc::channel();
+        self.creating = false;
         self.server = None;
         self.version.clear();
         self.index.projects.clear();
@@ -120,9 +158,10 @@ impl Sessions {
     }
 
     pub fn choose(&mut self, project: &str, session: Option<&str>) {
-        let Some(server) = self.server.clone() else {
+        self.projection = Projection::default();
+        if self.server.is_none() {
             return;
-        };
+        }
 
         self.ticket.project = project.into();
         let mut matches = self.index.sessions.iter().filter(|s| s.project == project);
@@ -136,13 +175,54 @@ impl Sessions {
             return;
         };
         self.ticket.session = entry.id.clone();
-        let id = entry.id.clone();
+        self.refresh();
+    }
+
+    fn refresh(&mut self) {
+        let Some(server) = self.server.clone() else {
+            return;
+        };
+        let id = self.ticket.session.clone();
+        if id.is_empty()
+            || !self
+                .index
+                .sessions
+                .iter()
+                .any(|s| s.id == id && s.project == self.project())
+        {
+            return;
+        }
+        if let Some(stream) = &self.stream {
+            stream.watch(&id)
+        }
+        self.projection.begin();
         self.start("Loading transcript…", move || {
-            server.history(&id).map(Box::new).map(Update::Loaded)
+            server.snapshot(&id).map(Box::new).map(Update::Loaded)
         });
     }
 
+    pub fn subscribe(&mut self) {
+        if let Some(server) = &self.server {
+            self.stream = Some(server.events(self.wake.clone()));
+            self.online = false;
+        }
+    }
+
     pub fn poll(&mut self, talk: &mut Option<Transcript>) -> bool {
+        let mut changed = false;
+        if let Some(stream) = &self.stream {
+            for frame in stream.drain() {
+                changed |= self.frame(frame, talk);
+            }
+        }
+        while let Ok((ticket, receipt)) = self.receipts.try_recv() {
+            self.received(ticket, receipt, talk);
+            changed = true;
+        }
+        changed | self.read_result(talk)
+    }
+
+    fn read_result(&mut self, talk: &mut Option<Transcript>) -> bool {
         let result = loop {
             match self.results.try_recv() {
                 Ok((ticket, msg)) if ticket == self.ticket => break msg,
@@ -151,8 +231,20 @@ impl Sessions {
             }
         };
         match result {
-            Err(error) => self.status = error.label(),
+            Err(error) => {
+                self.projection = Projection::default();
+                self.status = error.label()
+            }
             Ok(Update::Connected(server, version)) => {
+                if self
+                    .address
+                    .replace(server.address)
+                    .is_some_and(|prior| prior != server.address)
+                {
+                    self.turns.clear();
+                    self.ticket.session.clear();
+                    self.ticket.project.clear();
+                }
                 self.version = version;
                 self.server = Some(server.clone());
                 self.start("Loading projects…", move || {
@@ -172,18 +264,196 @@ impl Sessions {
                     let session = self.ticket.session.clone();
                     self.choose(&p, Some(&session));
                 } else {
+                    self.ticket.project.clear();
+                    self.ticket.session.clear();
                     self.status = "No projects"
                 }
             }
             Ok(Update::Loaded(t)) => {
-                self.status = if t.messages.is_empty() {
+                self.turns
+                    .entry(self.ticket.session.clone())
+                    .or_default()
+                    .reconcile(&t);
+                self.status = if t.talk.messages.is_empty() {
                     "No messages"
                 } else {
                     "Connected"
                 };
-                *talk = Some(*t);
+                *talk = Some(self.projection.install(t.talk, self.now));
             }
         }
         true
+    }
+}
+
+impl Sessions {
+    pub fn turn(&self) -> Option<&Turn> {
+        self.turns.get(self.session())
+    }
+
+    fn frame(&mut self, frame: Incoming, talk: &mut Option<Transcript>) -> bool {
+        match frame {
+            Incoming::Opened | Incoming::Reconnected => {
+                self.online = true;
+                self.refresh();
+                true
+            }
+            Incoming::StreamDown(_) | Incoming::Unanswered(_) => {
+                self.online = false;
+                if let Some(t) = talk {
+                    self.projection.gaps = t.open_steps();
+                }
+                true
+            }
+            frame => {
+                let Some(event) = Event::decode(frame) else {
+                    return false;
+                };
+                if !event.matches(self.session(), self.project()) {
+                    return false;
+                }
+                let kind = event.kind.as_str();
+                if kind == "session.renamed"
+                    && let Some(title) = event.data["title"].as_str()
+                    && let Some(entry) = self
+                        .index
+                        .sessions
+                        .iter_mut()
+                        .find(|s| s.id == self.ticket.session)
+                {
+                    entry.title = title.into();
+                }
+                self.turns
+                    .entry(self.ticket.session.clone())
+                    .or_default()
+                    .event(kind, &event.data);
+                let refresh = matches!(
+                    kind,
+                    "session.execution.succeeded"
+                        | "session.execution.interrupted"
+                        | "session.execution.failed"
+                        | "permission.asked"
+                        | "permission.replied"
+                );
+                self.projection.event(event, talk, self.now);
+                if refresh {
+                    self.refresh()
+                }
+                true
+            }
+        }
+    }
+
+    // Mutations outlive selection changes. The receipt channel belongs to
+    // one connection, and never shares the cancellable read queue.
+    fn write(&self, action: impl FnOnce(&Server, &str) -> Receipt + Send + 'static) {
+        let server = self.server.clone().unwrap();
+        let (ticket, tx, wake) = (self.ticket.clone(), self.writes.clone(), self.wake.clone());
+        std::thread::spawn(move || {
+            let receipt = action(&server, &ticket.session);
+            if tx.send((ticket, receipt)).is_ok() {
+                wake()
+            }
+        });
+    }
+    pub fn create(&mut self) {
+        if !self.online || self.creating || self.index.projects.is_empty() {
+            return;
+        }
+        let Some(p) = self.index.projects.iter().find(|p| p.id == self.project()) else {
+            return;
+        };
+        let dir = p.directory.clone();
+        if dir.is_empty() {
+            self.status = "Project has no directory";
+            return;
+        }
+        self.creating = true;
+        self.write(move |s, _| Receipt::Create(s.create(&dir)));
+    }
+    pub fn send(&mut self, text: String) -> bool {
+        if !self.online
+            || self.session().is_empty()
+            || self.projection.loading
+            || text.trim().is_empty()
+        {
+            return false;
+        }
+        let turn = self.turns.entry(self.ticket.session.clone()).or_default();
+        if turn.phase.busy() || turn.pending.is_some() {
+            return false;
+        }
+        let id = opencode_kit::client::message_id();
+        turn.pending = Some((id.clone(), text.clone()));
+        turn.phase = Phase::Sending;
+        self.write(move |s, sid| Receipt::Prompt(id.clone(), s.prompt(sid, &id, &text)));
+        true
+    }
+    pub fn retry_prompt(&mut self) {
+        if !self.online || self.projection.loading {
+            return;
+        }
+        if let Some(t) = self.turns.get_mut(&self.ticket.session)
+            && t.phase == Phase::Retry
+            && let Some((id, text)) = t.pending.clone()
+        {
+            t.phase = Phase::Sending;
+            self.write(move |s, sid| Receipt::Prompt(id.clone(), s.prompt(sid, &id, &text)));
+        }
+    }
+    pub fn stop(&mut self) {
+        if let Some(t) = self.turns.get_mut(&self.ticket.session)
+            && t.phase == Phase::Running
+        {
+            t.phase = Phase::Stopping;
+            self.write(|s, sid| Receipt::Stop(s.stop(sid)));
+        }
+    }
+    fn received(&mut self, ticket: Ticket, receipt: Receipt, talk: &mut Option<Transcript>) {
+        let selected =
+            ticket.project == self.ticket.project && ticket.session == self.ticket.session;
+        let turn = self.turns.entry(ticket.session.clone()).or_default();
+        match receipt {
+            Receipt::Create(result) => {
+                self.creating = false;
+                match result {
+                    Ok(entry) => {
+                        let id = entry.id.clone();
+                        let project = entry.project.clone();
+                        self.index.sessions.retain(|s| s.id != id);
+                        self.index.sessions.insert(0, entry);
+                        if ticket == self.ticket && project == self.ticket.project {
+                            *talk = None;
+                            self.choose(&project, Some(&id));
+                        }
+                    }
+                    Err(_) => self.status = "Create failed · Refresh before retry",
+                }
+            }
+            Receipt::Prompt(id, result) => {
+                if turn.pending.as_ref().is_none_or(|(mid, _)| *mid != id) {
+                    return;
+                }
+                if result.is_ok() {
+                    turn.pending = None;
+                    if turn.phase == Phase::Sending {
+                        turn.phase = Phase::Running
+                    }
+                } else {
+                    turn.phase = Phase::Checking;
+                    if selected {
+                        self.refresh()
+                    }
+                }
+            }
+            Receipt::Stop(result) => {
+                if turn.phase == Phase::Stopping && !matches!(result, Ok(true)) {
+                    turn.phase = Phase::Failed;
+                    if selected {
+                        self.refresh()
+                    }
+                }
+            }
+        }
     }
 }
