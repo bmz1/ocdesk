@@ -2,9 +2,9 @@ mod api;
 mod parse;
 
 pub use api::{
-    archive_session, check_plugins, mcp_action, refresh_worktrees, reload_config,
-    remove_saved_permission, rename_session, set_shell, update_plugins, update_project,
-    update_saved_permission,
+    archive_session, check_plugins, create_worktree, mcp_action, refresh_worktrees, reload_config,
+    remove_saved_permission, remove_worktree, rename_session, set_shell, update_plugins,
+    update_project, update_saved_permission,
 };
 #[cfg(test)]
 pub use parse::{parse_config_summary, parse_providers};
@@ -182,6 +182,8 @@ pub enum Applied {
         icon_color: Option<String>,
     },
     WorktreesRefreshed(String, Vec<String>),
+    WorktreeCreated(String, String),
+    WorktreeRemoved(String, String),
     SessionRenamed(String, String),
     SessionArchived(String, bool),
     PermissionRemoved(String),
@@ -215,6 +217,8 @@ pub struct Settings {
     pub data: Loaded,
     pub project_name: TextEdit,
     pub project_start_cmd: TextEdit,
+    pub worktree_name: TextEdit,
+    pub worktree_branch: TextEdit,
     pub session_title: TextEdit,
     pub editing_perm_id: Option<String>,
     pub perm_action: TextEdit,
@@ -238,6 +242,8 @@ impl Default for Settings {
             data: Loaded::default(),
             project_name: TextEdit::new(""),
             project_start_cmd: TextEdit::new(""),
+            worktree_name: TextEdit::new(""),
+            worktree_branch: TextEdit::new(""),
             session_title: TextEdit::new(""),
             editing_perm_id: None,
             perm_action: TextEdit::new(""),
@@ -273,6 +279,8 @@ impl Settings {
         self.search.focused = false;
         self.project_name.focused = false;
         self.project_start_cmd.focused = false;
+        self.worktree_name.focused = false;
+        self.worktree_branch.focused = false;
         self.session_title.focused = false;
         self.perm_action.focused = false;
         self.perm_resource.focused = false;
@@ -384,6 +392,18 @@ impl Settings {
             Applied::WorktreesRefreshed(_, list) => {
                 self.data.worktrees = list.clone();
                 "Worktrees refreshed"
+            }
+            Applied::WorktreeCreated(_, dir) => {
+                self.data.worktrees.push(dir.clone());
+                self.worktree_name = TextEdit::new("");
+                self.worktree_branch = TextEdit::new("");
+                "Worktree created"
+            }
+            Applied::WorktreeRemoved(_, dir) => {
+                self.data
+                    .worktrees
+                    .retain(|d| !crate::connection::same_dir(d, dir));
+                "Worktree removed"
             }
             Applied::SessionRenamed(_, title) => {
                 self.session_title = TextEdit::new(title);

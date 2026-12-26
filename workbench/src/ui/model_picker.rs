@@ -41,6 +41,9 @@ pub fn model_picker_chip(live: &Sessions, p: &Pal) -> El {
         .on_press(|s: &mut Workbench, _: &mut Tx| {
             if let Some(live) = &mut s.live {
                 live.show_models = !live.show_models;
+                if live.show_models {
+                    s.extras.show_agents = false;
+                }
             }
         })
         .child(dot(dot_color, 6.0))

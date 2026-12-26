@@ -5,11 +5,98 @@ use rune::{El, Tx, col, row, spacer};
 use session_view::palette::Pal;
 
 pub(super) fn general_section(s: &Workbench, p: &Pal) -> El {
+    let prefs = &s.prefs;
+    let theme_controls = row().gap(6.0).children(
+        [
+            ("System", crate::prefs::ThemeMode::System),
+            ("Dark", crate::prefs::ThemeMode::Dark),
+            ("Light", crate::prefs::ThemeMode::Light),
+        ]
+        .into_iter()
+        .map(|(label, mode)| {
+            subtle_chip_btn(
+                format!("pref-theme-{label}"),
+                label.into(),
+                prefs.theme == mode,
+                p,
+            )
+            .on_press(move |s: &mut Workbench, _: &mut Tx| s.set_theme_pref(mode))
+        }),
+    );
+    let send_controls = row()
+        .gap(6.0)
+        .child(
+            subtle_chip_btn(
+                "pref-send-enter",
+                "Enter".into(),
+                !prefs.send_on_cmd_enter,
+                p,
+            )
+            .on_press(|s: &mut Workbench, _: &mut Tx| s.set_send_on_cmd_enter(false)),
+        )
+        .child(
+            subtle_chip_btn(
+                "pref-send-cmd-enter",
+                "⌘Enter".into(),
+                prefs.send_on_cmd_enter,
+                p,
+            )
+            .on_press(|s: &mut Workbench, _: &mut Tx| s.set_send_on_cmd_enter(true)),
+        );
+    let app_card = card(
+        "Application (Local preferences)",
+        vec![
+            setting_row(
+                "Appearance",
+                "Override system appearance locally in ~/.config/ocdesk/prefs.json.",
+                theme_controls,
+                p,
+            ),
+            setting_row(
+                "Send message",
+                "Choose whether Enter or ⌘Enter submits the composer.",
+                send_controls,
+                p,
+            ),
+            setting_row(
+                "Prevent sleep",
+                "Hold a macOS system sleep assertion while ocdesk is open.",
+                subtle_chip_btn(
+                    "pref-prevent-sleep",
+                    if prefs.prevent_sleep { "On" } else { "Off" }.into(),
+                    prefs.prevent_sleep,
+                    p,
+                )
+                .on_press(|s: &mut Workbench, _: &mut Tx| s.toggle_prevent_sleep()),
+                p,
+            ),
+            setting_row(
+                "Keep in menu bar",
+                "Show a native macOS status bar icon (rune::Tray).",
+                subtle_chip_btn(
+                    "pref-tray",
+                    if prefs.menu_bar_tray { "On" } else { "Off" }.into(),
+                    prefs.menu_bar_tray,
+                    p,
+                )
+                .on_press(|s: &mut Workbench, _: &mut Tx| s.toggle_menu_bar_tray()),
+                p,
+            ),
+            setting_row(
+                "Notifications",
+                "macOS UNUserNotificationCenter requires a bundled .app with a bundle ID (M5).",
+                pill("Pending .app".into(), p.muted, p.bg_deep, p.border_muted),
+                p,
+            ),
+        ],
+        p,
+    );
+
     let Some(live) = &s.live else {
-        return offline_note(
+        return col().w_full().gap(16.0).child(app_card).child(offline_note(
             "Connect to an OpenCode 2.x server to inspect or update server settings.",
             p,
-        );
+        ));
     };
     let st = &s.settings;
     let current_shell = st.data.config.shell.as_deref().unwrap_or("System default");
@@ -32,7 +119,7 @@ pub(super) fn general_section(s: &Workbench, p: &Pal) -> El {
         );
     }
 
-    let mut out = col().w_full().gap(16.0).child(card(
+    let mut out = col().w_full().gap(16.0).child(app_card).child(card(
         "Execution",
         vec![
             setting_row(

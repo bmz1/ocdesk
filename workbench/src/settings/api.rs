@@ -109,16 +109,49 @@ pub fn update_project(
 }
 
 pub fn refresh_worktrees(server: &Server, project_id: &str) -> Result<Applied, Failure> {
-    let v = server.post(
-        &format!(
-            "/api/worktree/refresh?projectID={}",
-            encode_query_value(project_id)
-        ),
-        json!({}),
-    )?;
+    let v = server.post("/api/worktree/refresh", json!({ "projectID": project_id }))?;
     Ok(Applied::WorktreesRefreshed(
         project_id.to_owned(),
         parse::parse_worktrees(&v),
+    ))
+}
+
+pub fn create_worktree(
+    server: &Server,
+    project_id: &str,
+    branch: Option<String>,
+    name: Option<String>,
+) -> Result<Applied, Failure> {
+    let mut body = serde_json::Map::new();
+    body.insert("projectID".into(), json!(project_id));
+    if let Some(b) = branch.filter(|s| !s.trim().is_empty()) {
+        body.insert("branch".into(), json!(b.trim()));
+    }
+    if let Some(n) = name.filter(|s| !s.trim().is_empty()) {
+        body.insert("name".into(), json!(n.trim()));
+    }
+    let resp = server.post("/api/worktree", Value::Object(body))?;
+    let dir = resp["directory"]
+        .as_str()
+        .or_else(|| resp.pointer("/data/directory").and_then(Value::as_str))
+        .filter(|s| !s.is_empty())
+        .ok_or(Failure::Incompatible)?
+        .to_owned();
+    Ok(Applied::WorktreeCreated(project_id.to_owned(), dir))
+}
+
+pub fn remove_worktree(
+    server: &Server,
+    project_id: &str,
+    directory: &str,
+) -> Result<Applied, Failure> {
+    server.delete_json(
+        "/api/worktree",
+        json!({ "projectID": project_id, "directory": directory, "force": false }),
+    )?;
+    Ok(Applied::WorktreeRemoved(
+        project_id.to_owned(),
+        directory.to_owned(),
     ))
 }
 

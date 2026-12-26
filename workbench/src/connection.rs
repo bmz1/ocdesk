@@ -321,6 +321,7 @@ pub struct Snapshot {
     pub talk: Transcript,
     pub tools: Vec<crate::tools::ToolRow>,
     pub active: bool,
+    pub active_sessions: std::collections::HashSet<String>,
     pub permissions: Vec<Value>,
     pub inbox: Vec<Value>,
 }
@@ -362,10 +363,12 @@ impl Server {
 
     pub fn snapshot(&self, id: &str) -> Result<Snapshot, Failure> {
         let (talk, tools) = self.history_with_tools(id)?;
-        let active = self.get("/api/session/active")?["data"]
+        let active_map = self.get("/api/session/active")?["data"]
             .as_object()
-            .ok_or(Failure::Incompatible)?
-            .contains_key(id);
+            .cloned()
+            .ok_or(Failure::Incompatible)?;
+        let active = active_map.contains_key(id);
+        let active_sessions = active_map.into_iter().map(|(k, _)| k).collect();
         let list = |name: &str| {
             self.get(&format!("/api/session/{id}/{name}"))?["data"]
                 .as_array()
@@ -377,9 +380,42 @@ impl Server {
             talk,
             tools,
             active,
+            active_sessions,
             permissions: list("permission")?,
             inbox: list("inbox")?,
         })
+    }
+
+    pub fn list_archived_sessions(&self) -> Result<Vec<Entry>, Failure> {
+        let mut sessions = Vec::new();
+        self.pages(
+            "/api/session",
+            "parentID=null&archived=true&order=desc",
+            |page| {
+                for s in page["data"].as_array().unwrap() {
+                    let id = required(&s["id"])?;
+                    validate(id)?;
+                    let project = required(&s["projectID"])?;
+                    let directory = s
+                        .pointer("/location/directory")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    sessions.push(Entry {
+                        id: id.into(),
+                        project: project.into(),
+                        title: s["title"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(id)
+                            .to_owned(),
+                        directory,
+                    });
+                }
+                Ok(())
+            },
+        )?;
+        Ok(sessions)
     }
 
     pub fn reply_permission(
@@ -459,6 +495,26 @@ impl Server {
         Ok(())
     }
 
+    pub(crate) fn delete_json(&self, path: &str, body: Value) -> Result<(), Failure> {
+        let req = self
+            .agent
+            .delete(format!("http://{}{path}", self.address))
+            .header("Content-Type", "application/json")
+            .force_send_body();
+        let req = if let Some(auth) = &self.auth {
+            req.header("Authorization", auth)
+        } else {
+            req
+        };
+        let response = req
+            .send(body.to_string().as_bytes())
+            .map_err(Failure::http)?;
+        if !response.status().is_success() {
+            return Err(Failure::Incompatible);
+        }
+        Ok(())
+    }
+
     fn decode_json_response(
         mut response: ureq::http::Response<ureq::Body>,
     ) -> Result<Value, Failure> {
@@ -503,6 +559,90 @@ impl Server {
             title: "New session".into(),
             directory: dir,
         })
+    }
+
+    pub fn prompt_rich(
+        &self,
+        session: &str,
+        id: &str,
+        text: &str,
+        files: Vec<Value>,
+        skills: Vec<Value>,
+    ) -> Result<(), Failure> {
+        validate(session)?;
+        let mut body = serde_json::json!({ "id": id, "text": text });
+        if !files.is_empty() {
+            body["files"] = Value::Array(files);
+        }
+        if !skills.is_empty() {
+            body["skills"] = Value::Array(skills);
+        }
+        let result = self.post(&format!("/api/session/{session}/prompt"), body)?;
+        if result["data"]["id"] == id {
+            Ok(())
+        } else {
+            Err(Failure::Incompatible)
+        }
+    }
+
+    pub fn run_command(
+        &self,
+        session: &str,
+        name: &str,
+        text: &str,
+        files: Vec<Value>,
+    ) -> Result<(), Failure> {
+        validate(session)?;
+        let mut body = serde_json::json!({ "name": name, "text": text });
+        if !files.is_empty() {
+            body["files"] = Value::Array(files);
+        }
+        self.post(&format!("/api/session/{session}/command"), body)?;
+        Ok(())
+    }
+
+    pub fn switch_agent(&self, session: &str, agent: &str) -> Result<(), Failure> {
+        validate(session)?;
+        self.post(
+            &format!("/api/session/{session}/agent"),
+            serde_json::json!({ "agent": agent }),
+        )?;
+        Ok(())
+    }
+
+    pub fn fork(&self, session: &str) -> Result<Entry, Failure> {
+        validate(session)?;
+        let response = self.post(
+            &format!("/api/session/{session}/fork"),
+            serde_json::json!({}),
+        )?;
+        let s = &response["data"];
+        let id = required(&s["id"])?;
+        validate(id)?;
+        let dir = s
+            .pointer("/location/directory")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        Ok(Entry {
+            id: id.into(),
+            project: required(&s["projectID"])?.into(),
+            title: s["title"]
+                .as_str()
+                .filter(|t| !t.is_empty())
+                .unwrap_or("Forked session")
+                .to_owned(),
+            directory: dir,
+        })
+    }
+
+    pub fn compact(&self, session: &str) -> Result<(), Failure> {
+        validate(session)?;
+        self.post(
+            &format!("/api/session/{session}/compact"),
+            serde_json::json!({}),
+        )?;
+        Ok(())
     }
     pub fn prompt(&self, session: &str, id: &str, text: &str) -> Result<(), Failure> {
         let result = self.post(

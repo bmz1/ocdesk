@@ -45,14 +45,26 @@ pub(super) fn project_section(s: &Workbench, p: &Pal) -> El {
     let mut dir_rows = vec![setting_row(
         "Canonical directory",
         proj.directory.clone(),
-        action_btn(
-            "worktree-refresh",
-            "Refresh worktrees",
-            false,
-            live.online && !st.busy,
-            p,
-        )
-        .on_press(|s: &mut Workbench, _: &mut Tx| s.refresh_project_worktrees()),
+        row()
+            .gap(6.0)
+            .child(
+                subtle_chip_btn("proj-open-dir", "Open".into(), false, p).on_press({
+                    let path = proj.directory.clone();
+                    move |_: &mut Workbench, tx: &mut Tx| {
+                        let _ = tx.open_path(&path);
+                    }
+                }),
+            )
+            .child(
+                action_btn(
+                    "worktree-refresh",
+                    "Refresh worktrees",
+                    false,
+                    live.online && !st.busy,
+                    p,
+                )
+                .on_press(|s: &mut Workbench, _: &mut Tx| s.refresh_project_worktrees()),
+            ),
         p,
     )];
     let active_dir = live.directory();
@@ -64,27 +76,54 @@ pub(super) fn project_section(s: &Workbench, p: &Pal) -> El {
     }
     for dir in all_dirs {
         let is_active = same_dir(&dir, active_dir);
+        let is_canonical = same_dir(&dir, &proj.directory);
         let dir_clone = dir.clone();
+        let dir_rm = dir.clone();
         let pid = proj.id.clone();
         dir_rows.push(setting_row(
             dir.clone(),
             "Click Use to scope sidebar sessions and New session to this directory.",
-            subtle_chip_btn(
-                format!("use-dir-{dir}"),
-                if is_active {
-                    "Active".into()
-                } else {
-                    "Use".into()
-                },
-                is_active,
-                p,
-            )
-            .on_press(move |s: &mut Workbench, _: &mut Tx| {
-                s.choose_directory(&pid, &dir_clone);
-            }),
+            row()
+                .gap(6.0)
+                .child(
+                    subtle_chip_btn(
+                        format!("use-dir-{dir}"),
+                        if is_active {
+                            "Active".into()
+                        } else {
+                            "Use".into()
+                        },
+                        is_active,
+                        p,
+                    )
+                    .on_press(move |s: &mut Workbench, _: &mut Tx| {
+                        s.choose_directory(&pid, &dir_clone);
+                    }),
+                )
+                .children((!is_canonical).then(|| {
+                    subtle_chip_btn(format!("rm-dir-{dir}"), "Remove".into(), false, p).on_press(
+                        move |s: &mut Workbench, _: &mut Tx| {
+                            s.remove_project_worktree(dir_rm.clone());
+                        },
+                    )
+                })),
             p,
         ));
     }
+    dir_rows.push(setting_row(
+        "Create worktree",
+        "POST /api/worktree · Optional branch and worktree name.",
+        row()
+            .gap(6.0)
+            .child(input_box(&st.worktree_branch, "wt-branch-input", p, |s| {
+                &mut s.settings.worktree_branch
+            }))
+            .child(
+                action_btn("wt-create", "Create", true, live.online && !st.busy, p)
+                    .on_press(|s: &mut Workbench, _: &mut Tx| s.create_project_worktree()),
+            ),
+        p,
+    ));
 
     col()
         .w_full()
@@ -213,6 +252,35 @@ pub(super) fn session_section(s: &Workbench, p: &Pal) -> El {
                     dir
                 },
                 pill("Scoped".into(), p.muted, p.bg_deep, p.border_muted),
+                p,
+            ),
+            setting_row(
+                "Session actions",
+                "Fork creates a new branch session; Compact summarizes older context.",
+                row()
+                    .gap(6.0)
+                    .child(
+                        action_btn("session-fork", "Fork", false, live.online && !st.busy, p)
+                            .on_press(|s: &mut Workbench, _: &mut Tx| {
+                                if let Some(live) = &mut s.live {
+                                    live.fork();
+                                }
+                            }),
+                    )
+                    .child(
+                        action_btn(
+                            "session-compact",
+                            "Compact",
+                            false,
+                            live.online && !st.busy,
+                            p,
+                        )
+                        .on_press(|s: &mut Workbench, _: &mut Tx| {
+                            if let Some(live) = &mut s.live {
+                                live.compact();
+                            }
+                        }),
+                    ),
                 p,
             ),
             setting_row(

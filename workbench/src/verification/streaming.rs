@@ -322,6 +322,7 @@ fn no_retry_until_authoritative_admission_check() {
         talk: Transcript::new(SESSION.into(), vec![]),
         tools: vec![],
         active: false,
+        active_sessions: Default::default(),
         permissions: vec![json!({"id":"permission"})],
         inbox: vec![],
     };
