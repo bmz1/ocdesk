@@ -35,12 +35,37 @@ impl Phase {
 
 #[derive(Default)]
 pub struct Turn {
+    pub catalog: crate::models::Catalog,
+    pub switching: bool,
+    pub requested: Option<crate::models::Model>,
+    pub model_error: Option<&'static str>,
     pub phase: Phase,
     pub pending: Option<(String, String)>,
     pub permissions: Vec<Value>,
 }
 impl Turn {
+    // Don't submit on the previous model after an unsuccessful switch.
+    pub fn model_ready(&self) -> bool {
+        !self.switching
+            && self
+                .catalog
+                .available()
+                .is_some_and(|m| self.requested.as_ref().is_none_or(|wanted| wanted == m))
+    }
+
     pub fn reconcile(&mut self, s: &Snapshot) {
+        match &s.catalog {
+            Ok(c) => {
+                self.catalog = c.clone();
+                if self.model_ready() {
+                    self.requested = None;
+                }
+            }
+            Err(e) => {
+                self.catalog = Default::default();
+                self.model_error = Some(e.label());
+            }
+        }
         self.permissions = s.permissions.clone();
         if let Some((id, _)) = &self.pending {
             if s.talk.messages.iter().any(|m| m.id() == id)
@@ -76,7 +101,21 @@ impl Turn {
             "session.execution.started" if self.phase != Phase::Stopping => {
                 self.phase = Phase::Running
             }
-            "session.execution.succeeded" => self.phase = Phase::Completed,
+            "session.retry.scheduled" if data["error"]["type"] != "aborted" => {
+                self.model_error = Some(crate::models::inference_error(&data["error"]));
+            }
+            "session.step.failed" | "session.execution.failed"
+                if data["error"]["type"] != "aborted" =>
+            {
+                self.model_error = Some(crate::models::inference_error(&data["error"]));
+                if kind == "session.execution.failed" {
+                    self.phase = Phase::Failed
+                }
+            }
+            "session.execution.succeeded" => {
+                self.model_error = None;
+                self.phase = Phase::Completed
+            }
             "session.execution.interrupted" => self.phase = Phase::Stopped,
             "session.execution.failed" => self.phase = Phase::Failed,
             _ => {}
@@ -84,6 +123,7 @@ impl Turn {
     }
 }
 pub enum Receipt {
+    Model(Result<(), Failure>),
     Prompt(String, Result<(), Failure>),
     Stop(Result<bool, Failure>),
     Create(Result<Entry, Failure>),

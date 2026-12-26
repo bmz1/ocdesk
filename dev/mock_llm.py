@@ -21,10 +21,20 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 DELAY = float(os.environ.get("MOCK_DELAY", "0.03"))  # seconds per streamed word
+_REQ_LOCK = threading.Lock()
+_REQ_SEQ = 0
+
+
+def next_request_id():
+    global _REQ_SEQ
+    with _REQ_LOCK:
+        _REQ_SEQ += 1
+        return f"fixture-{_REQ_SEQ}"
 
 
 def last_user_text(messages):
@@ -115,10 +125,13 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._json({"ok": True})
 
-    def _json(self, obj, code=200):
+    def _json(self, obj, code=200, request_id=None):
         body = json.dumps(obj).encode()
         self.send_response(code)
         self.send_header("content-type", "application/json")
+        if request_id:
+            self.send_header("x-litellm-call-id", request_id)
+            self.send_header("x-request-id", request_id)
         self.send_header("content-length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -129,6 +142,18 @@ class Handler(BaseHTTPRequestHandler):
         msgs = req.get("messages", [])
         has_tool_result = bool(msgs) and msgs[-1].get("role") == "tool"
         user = last_user_text(msgs)
+        request_id = None
+        if os.environ.get("WORKBENCH_FIXTURE_POLICY") == "1":
+            request_id = next_request_id()
+            model = req.get("model")
+            if model not in ("mock-1", "fixture-chat"):
+                print("fixture denied", model, f"request_id={request_id}", file=sys.stderr, flush=True)
+                return self._json({"error": {"message": "fixture access denied"}}, 403, request_id)
+            for code in (401, 403, 429, 503):
+                if f"simulate:{code}" in user:
+                    print("fixture error", code, f"model={model}", f"request_id={request_id}", file=sys.stderr, flush=True)
+                    return self._json({"error": {"message": f"private-{code}-diagnostic", "type": "api_error"}}, code, request_id)
+            print("fixture allowed", model, f"request_id={request_id}", file=sys.stderr, flush=True)
         sys_text = " ".join(
             m.get("content", "") if isinstance(m.get("content"), str) else ""
             for m in msgs if m.get("role") == "system"
@@ -146,6 +171,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("content-type", "text/event-stream")
         self.send_header("cache-control", "no-cache")
+        if request_id:
+            self.send_header("x-litellm-call-id", request_id)
+            self.send_header("x-request-id", request_id)
         self.send_header("connection", "close")
         self.end_headers()
         self.close_connection = True

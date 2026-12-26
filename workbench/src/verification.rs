@@ -128,6 +128,20 @@ fn snapshot_tail(listener: &TcpListener, id: &str) {
         200,
         json!({"data":{}}),
     );
+    let m = json!({"providerID":"mock","id":"a"});
+    reply(
+        request(listener, &format!("/api/session/{id}")),
+        200,
+        json!({"data":{"id":id,"location":{"directory":"/a"},"model":m}}),
+    );
+    reply(
+        request(
+            listener,
+            "/api/model?location%5Bdirectory%5D=%2F%61&types=chat",
+        ),
+        200,
+        json!({"data":[m]}),
+    );
     for kind in ["permission", "inbox"] {
         reply(
             request(listener, &format!("/api/session/{id}/{kind}")),
@@ -247,3 +261,72 @@ fn reject_non_loopback_and_embedded_credentials() {
 }
 
 mod streaming;
+
+#[test]
+fn rejected_switch_never_submits_on_the_old_model() {
+    for (code, failure) in [
+        (401, Failure::Unauthorized),
+        (403, Failure::Denied),
+        (429, Failure::RateLimited),
+        (503, Failure::Unavailable),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (mut host, rx) = connect(format!("http://{}", listener.local_addr().unwrap()));
+        reply(
+            request(&listener, "/api/info"),
+            200,
+            json!({"version":"2.2.6"}),
+        );
+        step(&mut host, &rx);
+        reply(
+            request(&listener, "/api/project"),
+            200,
+            json!([{"id":"a","name":"Alpha"}]),
+        );
+        reply(
+            request(
+                &listener,
+                "/api/session?limit=100&parentID=null&archived=false&order=desc",
+            ),
+            200,
+            json!({"data":[{"projectID":"a","id":"ses_a"}]}),
+        );
+        step(&mut host, &rx);
+        let snapshot = || {
+            reply(
+                request(&listener, "/api/session/ses_a/message?limit=100&order=asc"),
+                200,
+                json!({"data":[]}),
+            );
+            snapshot_tail(&listener, "ses_a");
+        };
+        snapshot();
+        step(&mut host, &rx);
+        let live = host.live.as_mut().unwrap();
+        live.online = true;
+        let wanted = models::Model {
+            provider: "mock".into(),
+            id: "removed".into(),
+        };
+        live.turns
+            .get_mut("ses_a")
+            .unwrap()
+            .catalog
+            .choices
+            .push(wanted.clone());
+        live.select_model(wanted);
+        assert!(!live.send("blocked while changing".into()));
+        reply(
+            receive(&listener, "POST", "/api/session/ses_a/model"),
+            code,
+            json!({"error":"private diagnostic"}),
+        );
+        step(&mut host, &rx);
+        snapshot();
+        step(&mut host, &rx);
+        let live = host.live.as_mut().unwrap();
+        assert_eq!(live.turn().unwrap().model_error, Some(failure.label()));
+        assert!(!live.send("must not fall back".into()));
+        assert!(listener.accept().is_err());
+    }
+}

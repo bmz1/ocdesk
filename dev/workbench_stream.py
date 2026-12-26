@@ -38,7 +38,7 @@ def exercise(binary, cwd, base, password, work):
         threading.Thread(target=relay.serve_forever, daemon=True).start()
         try:
             env = dict(os.environ, WORKBENCH_SERVER=f"http://127.0.0.1:{relay.server_address[1]}",
-                       OPENCODE_SERVER_PASSWORD=password, WORKBENCH_M2=str(work))
+                       OPENCODE_SERVER_PASSWORD=password, WORKBENCH_M2=str(work), WORKBENCH_PROVIDER="mock")
             for test in ("live_turns", "live_restart"):
                 subprocess.run([binary, test, "--ignored", "--nocapture"], cwd=cwd,
                                check=True, timeout=100, env=env)
@@ -53,10 +53,15 @@ def exercise(binary, cwd, base, password, work):
                 )
                 elements = json.loads(tree.read_text())["elements"]
                 labels = [el.get("text", "") for el in elements]
+                assert "mock/fixture-chat" in labels, "missing restored model"
                 assert "Events connected" in labels, "GUI did not subscribe"
                 assert any("slow reconnect" in label for label in labels), "missing second prompt"
                 assert any("deliberately slow" in label for label in labels), "missing final answer"
                 print("GUI process rendered server history", attempt + 1, flush=True)
             assert not cut.exists(), "SSE relay never disconnected"
+            subprocess.run(
+                [binary, "live_inference_errors", "--ignored", "--nocapture"],
+                cwd=cwd, check=True, timeout=100, env=env,
+            )
         finally:
             relay.shutdown()

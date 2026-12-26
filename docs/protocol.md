@@ -1,4 +1,4 @@
-# Workbench M2 · Streaming OpenCode 2.x
+# Workbench M3 · Models and inference path validation
 
 Run from `workbench/` with an existing server. Use the actual listening port.
 
@@ -6,6 +6,8 @@ Run from `workbench/` with an existing server. Use the actual listening port.
 WORKBENCH_SERVER=http://127.0.0.1:4096 cargo run --locked
 # Alternatively, use the local service registration
 WORKBENCH_SERVER=discover cargo run --locked
+# Optional client-side provider filter (fail-closed)
+WORKBENCH_PROVIDER=litellm WORKBENCH_SERVER=discover cargo run --locked
 ```
 
 With the variable unset, the M0 temperature fixture remains available and
@@ -90,6 +92,41 @@ the UI checks the original ID in both history and inbox. An unsuccessful
 check does not send anything. Only a successful check finding neither
 offers **Retry prompt**, which reuses the ID and requires a click.
 
+## Models and inference path (M3)
+
+`opencode-pickers` at pinned OpenCode `74949959` was evaluated and not adopted:
+it spans 29 source files and couples `opencode-search`, `opencode-i18n`,
+`opencode-ui`, `PickerHost`, `ModelHover`, `EffortFlyout`, `view::layer`,
+`hover::poll`, and `/api/provider`, `/api/agent`, `/api/config`, presets,
+favorites/recents, Console accounts, and usage meters. Workbench therefore uses
+a small native `SESSION MODEL` selector in the sidebar (`workbench/src/models.rs`
+and `workbench/src/main.rs`).
+
+| Endpoint / Event | Contract verified against 2.2.6 |
+| --- | --- |
+| `GET /api/session/{id}` | Reads `data.id`, `data.location.directory`, and `data.model`. |
+| `GET /api/model?location[directory]=…&types=chat` | Lists chat models in `data`; Workbench keeps only `enabled != false`, `providerID`, and `id`. Never log raw responses: OpenCode echoes provider `settings` (including `apiKey`). |
+| `GET /api/model/default?location[directory]=…` | Used when `session.model` is `null`; returns `{"data": {"providerID": …, "id": …}}`. |
+| `POST /api/session/{id}/model` | Sends `{"model": {"providerID": …, "id": …}}`. Returns `204` even for unknown/unconfigured models. |
+| `session.model.selected` | Triggers a snapshot refresh for the selected session. |
+| `session.step.failed` / `session.execution.failed` | On `401`/`403`, OpenCode 2.2.6 emits `error.type = "provider.auth"` with `error.status` (`401` or `403`). Unconfigured models fail at prompt time with `error.type = "provider.no-route"` (no HTTP status). |
+| `session.retry.scheduled` | On `429` (`provider.rate-limit`) and `503` (`provider.internal`), OpenCode 2.2.6 keeps retrying and emits `session.retry.scheduled` rather than `session.execution.failed`. Workbench surfaces the sanitized banner while staying `Running` so the user can stop. |
+
+Workbench does not fall back to the first catalog entry when a selected model
+is missing or revoked, and does not submit prompts while a model switch is in
+flight or unconfirmed. Setting `WORKBENCH_PROVIDER` restricts the picker to one
+provider ID (fail-closed if empty). Actual routing enforcement still belongs on
+the OpenCode server (`enabled_providers` plus pinned `model` and `small_model`,
+since OpenCode uses `small_model` for session titles) and on the LiteLLM
+gateway (virtual key allowlist), because `POST /api/session/{id}/model` returns
+`204` for unknown models.
+
+Keep gateway credentials strictly server-side. OpenCode 2.2.6 resolves
+`{env:LITELLM_VIRTUAL_KEY}` inside `opencode.json`. See the sanitized example
+at [opencode-litellm.example.json](examples/opencode-litellm.example.json).
+`model_error` only uses HTTP status codes and structured `error.type` values,
+never upstream `message` or `response.body`.
+
 ## Evidence
 
 Run the opt-in check from the repository root with the pinned CLI.
@@ -112,11 +149,17 @@ python3 dev/m3-protocol-test.py /tmp/m0-cli/node_modules/.bin/opencode2 --workbe
 [ops]: https://github.com/anomalyco/opencode/blob/749499592f03a9d566f94e3a5feadb7f13cef7a8/packages/desktop/crates/opencode-kit/src/session_ops.rs
 
 
-With `--stream`, the harness also starts a loopback relay. It closes the
-SSE socket after the second answer starts, while the actual server keeps
-running. The test compares ordered messages and answer text to REST,
-then repeats in a fresh process. Finally two launches of the Workbench
-binary check the prompt and answer in Rune's headless element tree.
+With `--stream`, the harness also starts a loopback relay, sets
+`WORKBENCH_PROVIDER=mock`, and enables `WORKBENCH_FIXTURE_POLICY=1` on the
+mock OpenAI-compatible server. It verifies `fixture-chat` selection and
+persistence across session switches and two GUI process launches, streaming,
+cancellation, reconnect recovery, tool calling (`tool:edit` on `fixture-chat`),
+`x-litellm-call-id` request ID logging, sanitized handling of real OpenCode
+2.2.6 `401`/`403` (`session.execution.failed`) and `429`/`503`
+(`session.retry.scheduled`) events in `live_inference_errors`, and rejection of
+`fixture-denied` both by OpenCode (`provider.no-route` after a `204` switch)
+and directly at the mock endpoint (`403`). These are fixture checks only; no
+live LiteLLM gateway was contacted.
 
 [hub]: https://github.com/anomalyco/opencode/blob/749499592f03a9d566f94e3a5feadb7f13cef7a8/packages/desktop/crates/opencode-kit/src/client/hub.rs
 [transcript]: https://github.com/anomalyco/opencode/blob/749499592f03a9d566f94e3a5feadb7f13cef7a8/packages/desktop/crates/opencode-kit/src/model/transcript.rs

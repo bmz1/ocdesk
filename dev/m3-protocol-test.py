@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """M3 contract smoke test against real opencode 2.2.6 + the deterministic model.
 
-Usage: python3 dev/m3-protocol-test.py [/path/to/opencode2] [--workbench]
+Usage: python3 dev/m3-protocol-test.py [/path/to/opencode2] [--workbench [--stream]]
 Uses a temporary repository and config/data directories; no provider keys needed.
 """
 import json
@@ -40,11 +40,19 @@ def main():
         config.mkdir(parents=True)
         settings = json.loads((ROOT / "dev/xdg/opencode/opencode.json").read_text())
         settings["provider"]["mock"]["options"]["baseURL"] = f"http://127.0.0.1:{mock_port}/v1"
+        streaming = "--stream" in sys.argv[2:]
+        if streaming:
+            settings["enabled_providers"] = ["mock"]
+            models = settings["provider"]["mock"]["models"]
+            models["fixture-chat"] = dict(models["mock-1"], name="Fixture Chat")
         settings["permission"] = {"shell": "ask", "edit": "ask"}
         (config / "opencode.json").write_text(json.dumps(settings))
         env = dict(os.environ, XDG_CONFIG_HOME=str(work / "config"), XDG_DATA_HOME=str(work / "data"), OPENCODE_SERVER_PASSWORD="m3-test-only")
         mock_log = (work / "mock.log").open("w")
-        mock = subprocess.Popen([sys.executable, str(ROOT / "dev/mock_llm.py"), str(mock_port)], stdout=mock_log, stderr=mock_log)
+        mock_env = dict(os.environ)
+        if streaming:
+            mock_env["WORKBENCH_FIXTURE_POLICY"] = "1"
+        mock = subprocess.Popen([sys.executable, str(ROOT / "dev/mock_llm.py"), str(mock_port)], stdout=mock_log, stderr=mock_log, env=mock_env)
         server = subprocess.Popen([binary, "serve", "--hostname", "127.0.0.1", "--port", "0"], env=env, cwd=project, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         try:
             lines = queue.Queue()
@@ -92,6 +100,8 @@ def main():
             wait_event("server.connected")
             for decision, prompt in [("once", "tool:bash please"), ("reject", "tool:bash please"), ("always", "tool:edit please")]:
                 sid = request("/api/session", {"location": {"directory": str(project)}})["data"]["id"]
+                if streaming and decision == "always":
+                    request(f"/api/session/{sid}/model", {"model": {"providerID": "mock", "id": "fixture-chat"}})
                 request(f"/api/session/{sid}/prompt", {"text": prompt})
                 asked = wait_event("permission.asked", sid)
                 pending = request(f"/api/session/{sid}/permission")["data"]
@@ -138,6 +148,31 @@ def main():
                     if "--stream" in sys.argv[2:]:
                         from workbench_stream import exercise
                         exercise(test_binary, ROOT / "workbench", base, env["OPENCODE_SERVER_PASSWORD"], work)
+                        # Exercise the mock endpoint independently of the picker.
+                        blocked = urllib.request.Request(
+                            f"http://127.0.0.1:{mock_port}/v1/chat/completions",
+                            data=b'{"model":"fixture-denied","messages":[]}',
+                            headers={"Content-Type": "application/json"},
+                        )
+                        try:
+                            opener.open(blocked, timeout=5).close()
+                        except urllib.error.HTTPError as error:
+                            assert error.code == 403
+                            assert error.headers.get("x-litellm-call-id", "").startswith("fixture-")
+                        else:
+                            raise AssertionError("fixture policy allowed denied model")
+                        # OpenCode 2.2.6 accepts unknown models on switch (204), then fails with provider.no-route at prompt time.
+                        denied_sid = request("/api/session", {"location": {"directory": str(project)}})["data"]["id"]
+                        assert request(f"/api/session/{denied_sid}/model", {"model": {"providerID": "mock", "id": "fixture-denied"}}) is None
+                        request(f"/api/session/{denied_sid}/prompt", {"text": "should be denied"})
+                        failed = wait_event("terminal", denied_sid)
+                        assert failed.get("error", {}).get("type") == "provider.no-route", failed
+                        audit = (work / "mock.log").read_text()
+                        assert "fixture allowed fixture-chat request_id=fixture-" in audit
+                        assert "fixture denied fixture-denied request_id=fixture-" in audit
+                        for code in (401, 403, 429, 503):
+                            assert re.search(rf"fixture error {code} model=fixture-chat request_id=fixture-\d+", audit), audit
+                        print("PASS fixture only: request_id correlated, 401/403/429/503 handled, denied alias blocked by provider.no-route and gateway 403")
                 if decision == "always":
                     diffs = request(f"/api/session/{sid}/diff?context=3")["data"]
                     assert any(f["file"].endswith("mock_note.txt") and f["additions"] == 2 and "+line one" in f["patch"] for f in diffs), diffs

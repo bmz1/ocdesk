@@ -1,0 +1,28 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "enabled_providers": ["litellm"],
+  "provider": {
+    "litellm": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Company LiteLLM",
+      "options": {
+        "baseURL": "https://<litellm-gateway-host>/v1",
+        "apiKey": "{env:LITELLM_VIRTUAL_KEY}"
+      },
+      "models": {
+        "<approved-chat-alias>": {
+          "name": "Approved Chat Alias",
+          "tool_call": true,
+          "reasoning": true
+        },
+        "<approved-small-alias>": {
+          "name": "Approved Small Alias",
+          "tool_call": false,
+          "reasoning": false
+        }
+      }
+    }
+  },
+  "model": "litellm/<approved-chat-alias>",
+  "small_model": "litellm/<approved-small-alias>"
+}

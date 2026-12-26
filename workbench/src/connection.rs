@@ -1,24 +1,42 @@
+use crate::models::{Catalog, Model};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use opencode_kit::model::{Transcript, parse_messages};
 use serde_json::Value;
 use std::{env, net::SocketAddr, time::Duration};
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Failure {
     Offline,
     Unauthorized,
     Incompatible,
     InvalidAddress,
     TooLarge,
+    Denied,
+    RateLimited,
+    Unavailable,
 }
 
 impl Failure {
+    fn http(error: ureq::Error) -> Self {
+        match error {
+            ureq::Error::StatusCode(401) => Self::Unauthorized,
+            ureq::Error::StatusCode(403) => Self::Denied,
+            ureq::Error::StatusCode(429) => Self::RateLimited,
+            ureq::Error::StatusCode(500..=599) => Self::Unavailable,
+            ureq::Error::StatusCode(400 | 404 | 405) => Self::Incompatible,
+            _ => Self::Offline,
+        }
+    }
+
     pub fn label(&self) -> &'static str {
         match self {
             Self::Offline => "Offline · Check OpenCode",
             Self::Unauthorized => "Unauthorized · Check credentials",
             Self::Incompatible => "Incompatible OpenCode API",
             Self::InvalidAddress => "Use a loopback HTTP address",
+            Self::Denied => "Access denied · Check model permissions",
+            Self::RateLimited => "Rate limited · Try again later",
+            Self::Unavailable => "Service unavailable · Try again later",
             Self::TooLarge => "Session exceeds read limit",
         }
     }
@@ -98,11 +116,7 @@ impl Server {
         if let Some(auth) = &self.auth {
             req = req.header("Authorization", auth);
         }
-        let mut res = req.call().map_err(|e| match e {
-            ureq::Error::StatusCode(401 | 403) => Failure::Unauthorized,
-            ureq::Error::StatusCode(400 | 404 | 405) => Failure::Incompatible,
-            _ => Failure::Offline,
-        })?;
+        let mut res = req.call().map_err(Failure::http)?;
         if !res.status().is_success() {
             return Err(Failure::Incompatible);
         }
@@ -220,6 +234,7 @@ fn validate(id: &str) -> Result<(), Failure> {
 }
 
 pub struct Snapshot {
+    pub catalog: Result<Catalog, Failure>,
     pub talk: Transcript,
     pub active: bool,
     pub permissions: Vec<Value>,
@@ -229,6 +244,39 @@ pub struct Snapshot {
 impl Server {
     pub fn events(&self, wake: rune::Waker) -> crate::stream::Stream {
         crate::stream::Stream::new(self.stream_server.clone(), wake)
+    }
+
+    fn catalog(&self, id: &str) -> Result<Catalog, Failure> {
+        let session = self.get(&format!("/api/session/{id}"))?;
+        let info = &session["data"];
+        if info["id"] != id {
+            return Err(Failure::Incompatible);
+        }
+        let directory = required(&info["location"]["directory"])?;
+        let encoded = directory
+            .bytes()
+            .map(|b| format!("%{b:02X}"))
+            .collect::<String>();
+        let location = format!("location%5Bdirectory%5D={encoded}");
+        let list = self.get(&format!("/api/model?{location}&types=chat"))?;
+        let selected = if info["model"].is_null() {
+            self.get(&format!("/api/model/default?{location}"))?["data"].take()
+        } else {
+            info["model"].clone()
+        };
+        Catalog::parse(
+            &list["data"],
+            &selected,
+            std::env::var("WORKBENCH_PROVIDER").ok().as_deref(),
+        )
+    }
+
+    pub fn switch_model(&self, id: &str, model: &Model) -> Result<(), Failure> {
+        self.post(
+            &format!("/api/session/{id}/model"),
+            serde_json::json!({"model":{"providerID":model.provider,"id":model.id}}),
+        )?;
+        Ok(())
     }
 
     pub fn snapshot(&self, id: &str) -> Result<Snapshot, Failure> {
@@ -244,6 +292,7 @@ impl Server {
                 .ok_or(Failure::Incompatible)
         };
         Ok(Snapshot {
+            catalog: self.catalog(id),
             talk,
             active,
             permissions: list("permission")?,
@@ -259,12 +308,14 @@ impl Server {
         if let Some(auth) = &self.auth {
             req = req.header("Authorization", auth);
         }
-        let mut response = req.send(body.to_string().as_bytes()).map_err(|e| match e {
-            ureq::Error::StatusCode(401 | 403) => Failure::Unauthorized,
-            _ => Failure::Offline,
-        })?;
+        let mut response = req
+            .send(body.to_string().as_bytes())
+            .map_err(Failure::http)?;
         if !response.status().is_success() {
             return Err(Failure::Incompatible);
+        }
+        if response.status().as_u16() == 204 {
+            return Ok(Value::Null);
         }
         let bytes = response
             .body_mut()
