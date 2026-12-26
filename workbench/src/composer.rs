@@ -52,4 +52,19 @@ impl ComposerHost for Workbench {
             tx.instant();
         }
     }
+    fn composer_toolbar_items(
+        &self,
+        p: &session_view::palette::Pal,
+        _scope: &str,
+        _queues: bool,
+    ) -> Vec<rune::El> {
+        let mut items = vec![session_view::composer::attach_button::<Self>(p)];
+        if let Some(live) = &self.live
+            && live.turn().is_some()
+        {
+            items.push(crate::ui::model_picker_chip(live, p));
+        }
+        items.push(rune::spacer().key("room").h(28.0).min_w(0.0));
+        items
+    }
 }

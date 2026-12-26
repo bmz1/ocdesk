@@ -54,15 +54,40 @@ pub struct Project {
     pub id: String,
     pub title: String,
     pub directory: String,
+    pub directories: Vec<String>,
+    pub start_command: String,
+    pub icon_color: String,
 }
 pub struct Entry {
     pub id: String,
     pub title: String,
     pub project: String,
+    pub directory: String,
 }
 pub struct Index {
     pub projects: Vec<Project>,
     pub sessions: Vec<Entry>,
+}
+
+pub fn norm_dir(path: &str) -> String {
+    let trimmed = path.trim_end_matches('/');
+    let lexical = if trimmed.is_empty() && !path.is_empty() {
+        "/"
+    } else {
+        trimmed
+    };
+    std::fs::canonicalize(lexical)
+        .ok()
+        .and_then(|p| p.to_str().map(str::to_owned))
+        .unwrap_or_else(|| lexical.to_owned())
+}
+
+pub fn same_dir(a: &str, b: &str) -> bool {
+    !a.is_empty() && !b.is_empty() && norm_dir(a) == norm_dir(b)
+}
+
+pub fn encode_query_value(value: &str) -> String {
+    value.bytes().map(|b| format!("%{b:02X}")).collect()
 }
 
 fn address(base: &str) -> Result<SocketAddr, Failure> {
@@ -113,7 +138,7 @@ impl Server {
         Ok((server, version.to_owned()))
     }
 
-    fn get(&self, path: &str) -> Result<Value, Failure> {
+    pub(crate) fn get(&self, path: &str) -> Result<Value, Failure> {
         let mut req = self.agent.get(format!("http://{}{path}", self.address));
         if let Some(auth) = &self.auth {
             req = req.header("Authorization", auth);
@@ -181,10 +206,37 @@ impl Server {
                 .filter(|s| !s.is_empty())
                 .unwrap_or(&id)
                 .to_owned();
+            let directory = p["canonical"].as_str().unwrap_or_default().to_owned();
+            let mut directories = Vec::new();
+            if !directory.is_empty() {
+                directories.push(directory.clone());
+            }
+            if let Some(sandboxes) = p["sandboxes"].as_array() {
+                for s in sandboxes {
+                    if let Some(dir) = s.as_str().filter(|d| !d.is_empty())
+                        && !directories.iter().any(|existing| same_dir(existing, dir))
+                    {
+                        directories.push(dir.to_owned());
+                    }
+                }
+            }
+            let start_command = p
+                .pointer("/commands/start")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let icon_color = p
+                .pointer("/icon/color")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
             projects.push(Project {
                 id,
                 title,
-                directory: p["canonical"].as_str().unwrap_or_default().into(),
+                directory,
+                directories,
+                start_command,
+                icon_color,
             });
         }
         let mut sessions = Vec::new();
@@ -196,6 +248,11 @@ impl Server {
                     let id = required(&s["id"])?;
                     validate(id)?;
                     let project = required(&s["projectID"])?;
+                    let directory = s
+                        .pointer("/location/directory")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
                     sessions.push(Entry {
                         id: id.into(),
                         project: project.into(),
@@ -204,11 +261,25 @@ impl Server {
                             .filter(|s| !s.is_empty())
                             .unwrap_or(id)
                             .to_owned(),
+                        directory,
                     });
                 }
                 Ok(())
             },
         )?;
+        // Surface distinct session directories (e.g. worktrees or global project paths)
+        // so directory scoping never hides existing sessions from the sidebar.
+        for s in &sessions {
+            if !s.directory.is_empty()
+                && let Some(p) = projects.iter_mut().find(|p| p.id == s.project)
+                && !p
+                    .directories
+                    .iter()
+                    .any(|existing| same_dir(existing, &s.directory))
+            {
+                p.directories.push(s.directory.clone());
+            }
+        }
         Ok(Index { projects, sessions })
     }
 
@@ -233,7 +304,7 @@ impl Server {
     }
 }
 
-fn validate(id: &str) -> Result<(), Failure> {
+pub(crate) fn validate(id: &str) -> Result<(), Failure> {
     if id.is_empty()
         || !id
             .bytes()
@@ -266,10 +337,7 @@ impl Server {
             return Err(Failure::Incompatible);
         }
         let directory = required(&info["location"]["directory"])?;
-        let encoded = directory
-            .bytes()
-            .map(|b| format!("%{b:02X}"))
-            .collect::<String>();
+        let encoded = encode_query_value(directory);
         let location = format!("location%5Bdirectory%5D={encoded}");
         let list = self.get(&format!("/api/model?{location}&types=chat"))?;
         let selected = if info["model"].is_null() {
@@ -351,7 +419,7 @@ impl Server {
         Ok(())
     }
 
-    fn post(&self, path: &str, body: Value) -> Result<Value, Failure> {
+    pub(crate) fn post(&self, path: &str, body: Value) -> Result<Value, Failure> {
         let mut req = self
             .agent
             .post(format!("http://{}{path}", self.address))
@@ -359,9 +427,41 @@ impl Server {
         if let Some(auth) = &self.auth {
             req = req.header("Authorization", auth);
         }
-        let mut response = req
+        let response = req
             .send(body.to_string().as_bytes())
             .map_err(Failure::http)?;
+        Self::decode_json_response(response)
+    }
+
+    pub(crate) fn patch(&self, path: &str, body: Value) -> Result<Value, Failure> {
+        let mut req = self
+            .agent
+            .patch(format!("http://{}{path}", self.address))
+            .header("Content-Type", "application/json");
+        if let Some(auth) = &self.auth {
+            req = req.header("Authorization", auth);
+        }
+        let response = req
+            .send(body.to_string().as_bytes())
+            .map_err(Failure::http)?;
+        Self::decode_json_response(response)
+    }
+
+    pub(crate) fn delete(&self, path: &str) -> Result<(), Failure> {
+        let mut req = self.agent.delete(format!("http://{}{path}", self.address));
+        if let Some(auth) = &self.auth {
+            req = req.header("Authorization", auth);
+        }
+        let response = req.call().map_err(Failure::http)?;
+        if !response.status().is_success() {
+            return Err(Failure::Incompatible);
+        }
+        Ok(())
+    }
+
+    fn decode_json_response(
+        mut response: ureq::http::Response<ureq::Body>,
+    ) -> Result<Value, Failure> {
         if !response.status().is_success() {
             return Err(Failure::Incompatible);
         }
@@ -370,10 +470,19 @@ impl Server {
         }
         let bytes = response
             .body_mut()
+            .with_config()
+            .limit(4 * 1024 * 1024)
             .read_to_vec()
-            .map_err(|_| Failure::Offline)?;
+            .map_err(|e| match e {
+                ureq::Error::BodyExceedsLimit(_) => Failure::TooLarge,
+                _ => Failure::Offline,
+            })?;
+        if bytes.is_empty() {
+            return Ok(Value::Null);
+        }
         serde_json::from_slice(&bytes).map_err(|_| Failure::Incompatible)
     }
+
     pub fn create(&self, directory: &str) -> Result<Entry, Failure> {
         let response = self.post(
             "/api/session",
@@ -382,10 +491,17 @@ impl Server {
         let s = &response["data"];
         let id = required(&s["id"])?;
         validate(id)?;
+        let dir = s
+            .pointer("/location/directory")
+            .and_then(Value::as_str)
+            .filter(|d| !d.is_empty())
+            .unwrap_or(directory)
+            .to_owned();
         Ok(Entry {
             id: id.into(),
             project: required(&s["projectID"])?.into(),
             title: "New session".into(),
+            directory: dir,
         })
     }
     pub fn prompt(&self, session: &str, id: &str, text: &str) -> Result<(), Failure> {

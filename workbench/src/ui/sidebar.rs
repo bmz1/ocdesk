@@ -1,11 +1,43 @@
-use super::{BODY_SM, BODY_SM_MED, CAPTION, MONO_SM, dot, kbd, status_dot_color, subtle_chip_btn};
+use super::{
+    BODY_SM, BODY_SM_MED, CAPTION, MONO_SM, TITLEBAR_H, dot, kbd, status_dot_color, subtle_chip_btn,
+};
 use crate::{Workbench, sessions::Sessions};
-use rune::{Color, El, TextEdit, TextStyle, Tx, col, row, spacer, text};
+use rune::{ChromeInsets, Color, El, TextEdit, TextStyle, Tx, col, row, spacer, text};
 use session_view::palette::Pal;
 
 const SIDEBAR_W: f32 = 256.0;
-const BRAND: TextStyle = TextStyle::new(14.5, 650.0).tracking(-0.2);
+const BRAND: TextStyle = TextStyle::new(14.0, 650.0).tracking(-0.2);
 const SECTION: TextStyle = TextStyle::new(10.5, 600.0).tracking(0.6);
+
+fn titlebar_strip(insets: ChromeInsets, dot_color: Color, trailing: Option<El>, p: &Pal) -> El {
+    let lead = if insets.leading > 0.0 {
+        insets.leading + 12.0
+    } else {
+        14.0
+    };
+    row()
+        .key("sidebar-titlebar")
+        .w_full()
+        .h(TITLEBAR_H + insets.top)
+        .pt(insets.top)
+        .pl(lead)
+        .pr(12.0)
+        .gap(7.0)
+        .center_y()
+        .window_drag()
+        .border_sides([0.0, 0.0, 1.0, 0.0], p.border_muted)
+        .child(dot(dot_color, 7.0))
+        .child(
+            text("ocdesk")
+                .font(BRAND)
+                .color(p.text)
+                .truncate()
+                .shrink()
+                .min_w(0.0),
+        )
+        .child(spacer())
+        .children(trailing)
+}
 
 fn nav_row(key: String, title: String, active: bool, p: &Pal) -> El {
     row()
@@ -33,69 +65,51 @@ fn nav_row(key: String, title: String, active: bool, p: &Pal) -> El {
         )
 }
 
-pub fn fixture_sidebar(p: &Pal) -> El {
+pub fn fixture_sidebar(insets: ChromeInsets, p: &Pal) -> El {
     col()
         .key("sidebar")
         .w(SIDEBAR_W)
         .h_full()
         .fill(p.bg_deep)
         .border_sides([0.0, 1.0, 0.0, 0.0], p.border_muted)
-        .padding(14.0)
-        .gap(14.0)
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .child(dot(p.accent, 8.0))
-                .child(text("Rune Workbench").font(BRAND).color(p.text)),
-        )
+        .child(titlebar_strip(insets, p.accent, None, p))
         .child(
             col()
                 .w_full()
-                .gap(6.0)
-                .child(text("LOCAL FIXTURE").font(SECTION).color(p.faint).px(9.0))
-                .child(nav_row(
-                    "fixture-session".into(),
-                    "Temperature lab".into(),
-                    true,
-                    p,
-                )),
-        )
-        .child(spacer())
-        .child(
-            row()
-                .w_full()
-                .pt(10.0)
-                .border_sides([1.0, 0.0, 0.0, 0.0], p.border_muted)
-                .gap(6.0)
-                .center_y()
-                .child(dot(p.muted, 6.0))
-                .child(text("6 turns · Read only").font(CAPTION).color(p.muted)),
+                .grow(1.0)
+                .shrink()
+                .min_h(0.0)
+                .padding(12.0)
+                .gap(14.0)
+                .child(
+                    col()
+                        .w_full()
+                        .gap(6.0)
+                        .child(text("LOCAL FIXTURE").font(SECTION).color(p.faint).px(9.0))
+                        .child(nav_row(
+                            "fixture-session".into(),
+                            "Temperature lab".into(),
+                            true,
+                            p,
+                        )),
+                )
+                .child(spacer())
+                .child(
+                    row()
+                        .w_full()
+                        .pt(10.0)
+                        .border_sides([1.0, 0.0, 0.0, 0.0], p.border_muted)
+                        .gap(6.0)
+                        .center_y()
+                        .child(dot(p.muted, 6.0))
+                        .child(text("6 turns · Read only").font(CAPTION).color(p.muted)),
+                )
+                .child(settings_button(p)),
         )
 }
 
 fn top_controls(live: &Sessions, search: &TextEdit, p: &Pal) -> El {
-    let mut top = col().w_full().gap(8.0).child(
-        row()
-            .w_full()
-            .gap(8.0)
-            .center_y()
-            .child(dot(status_dot_color(live, p), 7.0))
-            .child(
-                text("Rune Workbench")
-                    .font(BRAND)
-                    .color(p.text)
-                    .truncate()
-                    .shrink()
-                    .min_w(0.0),
-            )
-            .child(spacer())
-            .child(
-                subtle_chip_btn("retry", "Retry".into(), false, p)
-                    .on_press(|s: &mut Workbench, _: &mut Tx| s.select(None)),
-            ),
-    );
+    let mut top = col().w_full().gap(8.0);
     if !live.project().is_empty() {
         let can_create = live.online && !live.creating;
         top = top.child(
@@ -175,6 +189,30 @@ fn top_controls(live: &Sessions, search: &TextEdit, p: &Pal) -> El {
     }
 }
 
+fn dir_label(path: &str) -> &str {
+    path.trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(path)
+}
+
+fn settings_button(p: &Pal) -> El {
+    row()
+        .key("open-settings")
+        .w_full()
+        .h(30.0)
+        .px(9.0)
+        .radius(7.0)
+        .gap(8.0)
+        .center_y()
+        .hover(p.hover)
+        .on_press(|s: &mut Workbench, _: &mut Tx| s.open_settings())
+        .child(text("Settings").font(BODY_SM).color(p.muted))
+        .child(spacer())
+        .child(kbd("⌘,", p))
+}
+
 fn nav_list(live: &Sessions, search: &TextEdit, p: &Pal) -> El {
     let mut projects_group = col().w_full().gap(2.0).child(
         text("PROJECTS")
@@ -183,6 +221,7 @@ fn nav_list(live: &Sessions, search: &TextEdit, p: &Pal) -> El {
             .px(9.0)
             .pb(3.0),
     );
+    let active_dir = live.directory();
     for project in &live.index.projects {
         let id = project.id.clone();
         let active = live.project() == id;
@@ -190,16 +229,65 @@ fn nav_list(live: &Sessions, search: &TextEdit, p: &Pal) -> El {
             nav_row(format!("project-{id}"), project.title.clone(), active, p)
                 .on_press(move |s: &mut Workbench, _: &mut Tx| s.select(Some((&id, None)))),
         );
+        if active && project.directories.len() > 1 {
+            for dir in &project.directories {
+                let dir_active = crate::connection::same_dir(dir, active_dir);
+                let pid = project.id.clone();
+                let dir_owned = dir.clone();
+                projects_group = projects_group.child(
+                    row()
+                        .key(format!("dir-{pid}-{dir}"))
+                        .w_full()
+                        .h(25.0)
+                        .pl(20.0)
+                        .pr(9.0)
+                        .radius(6.0)
+                        .center_y()
+                        .fill(if dir_active {
+                            p.layer1
+                        } else {
+                            Color::TRANSPARENT
+                        })
+                        .hover(p.hover)
+                        .on_press(move |s: &mut Workbench, _: &mut Tx| {
+                            s.choose_directory(&pid, &dir_owned);
+                        })
+                        .child(
+                            text(dir_label(dir).to_owned())
+                                .font(MONO_SM)
+                                .color(if dir_active { p.text } else { p.faint })
+                                .truncate()
+                                .shrink()
+                                .min_w(0.0),
+                        ),
+                );
+            }
+        }
     }
     if live.index.projects.is_empty() {
         projects_group =
             projects_group.child(text("No projects").font(CAPTION).color(p.faint).px(9.0));
     }
 
-    let mut recents_group = col()
+    let mut recents_header = row()
         .w_full()
-        .gap(2.0)
-        .child(text("RECENTS").font(SECTION).color(p.faint).px(9.0).pb(3.0));
+        .px(9.0)
+        .pb(3.0)
+        .gap(6.0)
+        .center_y()
+        .child(text("RECENTS").font(SECTION).color(p.faint))
+        .child(spacer());
+    if !active_dir.is_empty() {
+        recents_header = recents_header.child(
+            text(dir_label(active_dir).to_owned())
+                .font(CAPTION)
+                .color(p.faint)
+                .truncate()
+                .shrink()
+                .min_w(0.0),
+        );
+    }
+    let mut recents_group = col().w_full().gap(2.0).child(recents_header);
     let matches = live.filtered_sessions(&search.text);
     if matches.is_empty() && !search.text.trim().is_empty() {
         recents_group = recents_group.child(
@@ -234,156 +322,62 @@ fn nav_list(live: &Sessions, search: &TextEdit, p: &Pal) -> El {
 }
 
 fn footer(live: &Sessions, p: &Pal) -> El {
-    let mut foot = col()
-        .w_full()
-        .pt(10.0)
-        .border_sides([1.0, 0.0, 0.0, 0.0], p.border_muted)
-        .gap(8.0);
-    if let Some(turn) = live.turn() {
-        let catalog = &turn.catalog;
-        if live.show_models {
-            let mut menu = col()
-                .w_full()
-                .max_h(180.0)
-                .scroll(rune::ScrollSpec {
-                    stick_bottom: false,
-                })
-                .padding(5.0)
-                .radius(9.0)
-                .fill(p.layer1)
-                .border(0.5, p.border)
-                .gap(2.0);
-            if catalog.choices.is_empty() {
-                menu = menu.child(
-                    text("No accessible models")
-                        .font(CAPTION)
-                        .color(p.muted)
-                        .padding(6.0),
-                );
-            }
-            for m in &catalog.choices {
-                let choice = m.clone();
-                let selected = Some(m) == catalog.available();
-                let bg = if selected {
-                    p.row_active
-                } else {
-                    Color::TRANSPARENT
-                };
-                let dot_c = if selected {
-                    p.accent
-                } else {
-                    Color::TRANSPARENT
-                };
-                menu = menu.child(
-                    row()
-                        .key(format!("model-{}", m.label()))
-                        .w_full()
-                        .h(28.0)
-                        .px(8.0)
-                        .radius(6.0)
-                        .gap(6.0)
-                        .center_y()
-                        .fill(bg)
-                        .hover(p.hover)
-                        .on_press(move |s: &mut Workbench, _: &mut Tx| {
-                            s.live.as_mut().unwrap().select_model(choice.clone())
-                        })
-                        .child(dot(dot_c, 5.0))
-                        .child(
-                            text(m.label())
-                                .font(MONO_SM)
-                                .color(if selected { p.text } else { p.muted })
-                                .truncate()
-                                .shrink()
-                                .min_w(0.0),
-                        ),
-                );
-            }
-            foot = foot.child(menu);
-        }
-        let label = if turn.switching {
-            "Changing model…".into()
-        } else if let Some(m) = catalog.available() {
-            m.label()
-        } else {
-            "Choose a model".into()
-        };
-        let fill = if live.show_models {
-            p.row_active
-        } else {
-            p.layer1
-        };
-        foot = foot.child(
-            row()
-                .key("model-menu")
-                .w_full()
-                .h(30.0)
-                .px(9.0)
-                .radius(8.0)
-                .fill(fill)
-                .border(0.5, p.border)
-                .hover(p.hover)
-                .center_y()
-                .gap(6.0)
-                .on_press(|s: &mut Workbench, _: &mut Tx| {
-                    if let Some(live) = &mut s.live {
-                        live.show_models = !live.show_models;
-                    }
-                })
-                .child(
-                    text(label)
-                        .font(MONO_SM)
-                        .color(p.text)
-                        .truncate()
-                        .shrink()
-                        .min_w(0.0),
-                )
-                .child(spacer())
-                .child(kbd("⌘M", p)),
-        );
-    }
-
     let version_text = if live.version.is_empty() {
         "OpenCode".into()
     } else {
         format!("OpenCode {}", live.version)
     };
-    foot.child(
-        row()
-            .w_full()
-            .gap(6.0)
-            .center_y()
-            .child(dot(if live.online { p.success } else { p.danger }, 6.0))
-            .child(
-                text(if live.online {
-                    "Events connected"
-                } else {
-                    "Events offline"
-                })
-                .font(CAPTION)
-                .color(p.muted),
-            )
-            .child(spacer())
-            .child(text(version_text).font(CAPTION).color(p.faint)),
-    )
-    .child(
-        text("⌘N New · ⌘K Search\n⌘M Model · ⌘L Focus")
-            .font(CAPTION)
-            .color(p.faint)
-            .wrap(),
-    )
+    col()
+        .w_full()
+        .pt(10.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], p.border_muted)
+        .gap(8.0)
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .center_y()
+                .child(dot(if live.online { p.success } else { p.danger }, 6.0))
+                .child(
+                    text(if live.online {
+                        "Events connected"
+                    } else {
+                        "Events offline"
+                    })
+                    .font(CAPTION)
+                    .color(p.muted),
+                )
+                .child(spacer())
+                .child(text(version_text).font(CAPTION).color(p.faint)),
+        )
+        .child(settings_button(p))
 }
 
-pub fn sidebar(live: &Sessions, search: &TextEdit, p: &Pal) -> El {
+pub fn sidebar(live: &Sessions, search: &TextEdit, insets: ChromeInsets, p: &Pal) -> El {
+    let retry = subtle_chip_btn("retry", "Retry".into(), false, p)
+        .on_press(|s: &mut Workbench, _: &mut Tx| s.select(None));
     col()
         .key("navigation")
         .w(SIDEBAR_W)
         .h_full()
         .fill(p.bg_deep)
         .border_sides([0.0, 1.0, 0.0, 0.0], p.border_muted)
-        .padding(12.0)
-        .gap(14.0)
-        .child(top_controls(live, search, p))
-        .child(nav_list(live, search, p))
-        .child(footer(live, p))
+        .child(titlebar_strip(
+            insets,
+            status_dot_color(live, p),
+            Some(retry),
+            p,
+        ))
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .shrink()
+                .min_h(0.0)
+                .padding(12.0)
+                .gap(14.0)
+                .child(top_controls(live, search, p))
+                .child(nav_list(live, search, p))
+                .child(footer(live, p)),
+        )
 }

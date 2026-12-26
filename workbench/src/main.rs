@@ -4,6 +4,7 @@ mod models;
 mod permissions;
 mod plan_view;
 mod sessions;
+mod settings;
 mod stream;
 mod tools;
 mod turn;
@@ -45,6 +46,7 @@ struct Workbench {
     talk: Option<Transcript>,
     live: Option<Sessions>,
     drafts: composer::Drafts,
+    settings: settings::Settings,
     search: rune::TextEdit,
     wake: Option<rune::Waker>,
     headless: bool,
@@ -81,6 +83,10 @@ impl TimelineHost for Workbench {
 
 fn handle_key(s: &mut Workbench, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == Key::Escape {
+        if s.settings.open {
+            s.settings.close();
+            return true;
+        }
         if s.view.diagram.is_open() {
             session_view::diagram::close(s, tx);
             return true;
@@ -103,6 +109,12 @@ fn handle_key(s: &mut Workbench, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     }
     if session_view::composer::ComposerHost::composer_edit(s).is_composing()
         || s.search.is_composing()
+        || s.settings.search.is_composing()
+        || s.settings.project_name.is_composing()
+        || s.settings.project_start_cmd.is_composing()
+        || s.settings.session_title.is_composing()
+        || s.settings.perm_action.is_composing()
+        || s.settings.perm_resource.is_composing()
     {
         return false;
     }
@@ -110,6 +122,14 @@ fn handle_key(s: &mut Workbench, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
         return false;
     };
     match ch.to_ascii_lowercase().as_str() {
+        "," => {
+            if s.settings.open {
+                s.settings.close();
+            } else {
+                s.open_settings();
+            }
+            true
+        }
         "n" => {
             if let Some(live) = &mut s.live {
                 live.create();
@@ -200,16 +220,294 @@ impl Workbench {
             None => live.retry(),
         }
         self.drafts.select(live.project(), live.session());
+        self.sync_settings_inputs();
+    }
+
+    fn choose_directory(&mut self, project: &str, directory: &str) {
+        let reload = {
+            let Some(live) = &mut self.live else { return };
+            self.talk = None;
+            self.view = ViewState::default();
+            self.view.setup(self.wake.clone().unwrap(), self.headless);
+            live.choose_directory(project, directory);
+            self.drafts.select(live.project(), live.session());
+            self.settings.open.then(|| {
+                live.server().map(|server| {
+                    (
+                        server,
+                        live.project().to_owned(),
+                        live.directory().to_owned(),
+                        live.session().to_owned(),
+                        live.wake(),
+                    )
+                })
+            })
+        };
+        self.sync_settings_inputs();
+        if let Some(Some((server, pid, dir, sid, wake))) = reload {
+            self.settings.load(server, pid, dir, sid, wake);
+        }
+    }
+
+    fn active_settings_context(&self) -> settings::OpenContext {
+        let Some(live) = &self.live else {
+            return settings::OpenContext {
+                project_id: String::new(),
+                project_name: String::new(),
+                start_cmd: String::new(),
+                directory: String::new(),
+                session_id: String::new(),
+                session_title: String::new(),
+            };
+        };
+        let proj = live.index.projects.iter().find(|p| p.id == live.project());
+        let sess = live.index.sessions.iter().find(|s| s.id == live.session());
+        settings::OpenContext {
+            project_id: live.project().to_owned(),
+            project_name: proj.map(|p| p.title.clone()).unwrap_or_default(),
+            start_cmd: proj.map(|p| p.start_command.clone()).unwrap_or_default(),
+            directory: live.directory().to_owned(),
+            session_id: live.session().to_owned(),
+            session_title: sess.map(|s| s.title.clone()).unwrap_or_default(),
+        }
+    }
+
+    fn sync_settings_inputs(&mut self) {
+        let ctx = self.active_settings_context();
+        self.settings
+            .sync_inputs(&ctx.project_name, &ctx.start_cmd, &ctx.session_title);
+    }
+
+    fn open_settings(&mut self) {
+        let ctx = self.active_settings_context();
+        let (server, wake) = match &self.live {
+            Some(l) => (l.server(), Some(l.wake())),
+            None => (None, self.wake.clone()),
+        };
+        self.settings.open_with(server, ctx, wake);
+    }
+
+    fn open_settings_tab(&mut self, tab: settings::Tab) {
+        self.settings.tab = tab;
+        self.open_settings();
+    }
+
+    fn set_server_shell(&mut self, shell: Option<String>) {
+        let Some(live) = &self.live else { return };
+        let Some(server) = live.server() else { return };
+        let wake = live.wake();
+        self.settings
+            .mutate(server, wake, move |s| settings::set_shell(s, shell));
+    }
+
+    fn reload_server_config(&mut self) {
+        let Some(live) = &self.live else { return };
+        let Some(server) = live.server() else { return };
+        let wake = live.wake();
+        self.settings.mutate(server, wake, settings::reload_config);
+    }
+
+    fn save_project_patch(
+        &mut self,
+        name: Option<String>,
+        start_command: Option<String>,
+        icon_color: Option<String>,
+    ) {
+        let Some(live) = &self.live else { return };
+        let Some(server) = live.server() else { return };
+        let pid = live.project().to_owned();
+        if pid.is_empty() {
+            return;
+        }
+        let wake = live.wake();
+        self.settings.mutate(server, wake, move |s| {
+            settings::update_project(s, &pid, name, start_command, icon_color)
+        });
+    }
+
+    fn refresh_project_worktrees(&mut self) {
+        let Some(live) = &self.live else { return };
+        let Some(server) = live.server() else { return };
+        let pid = live.project().to_owned();
+        if pid.is_empty() {
+            return;
+        }
+        let wake = live.wake();
+        self.settings
+            .mutate(server, wake, move |s| settings::refresh_worktrees(s, &pid));
+    }
+
+    fn rename_active_session(&mut self, title: String) {
+        let Some(live) = &self.live else { return };
+        let Some(server) = live.server() else { return };
+        let sid = live.session().to_owned();
+        if sid.is_empty() {
+            return;
+        }
+        let wake = live.wake();
+        self.settings.mutate(server, wake, move |s| {
+            settings::rename_session(s, &sid, title)
+        });
+    }
+
+    fn archive_active_session(&mut self) {
+        let Some(live) = &self.live else { return };
+        let Some(server) = live.server() else { return };
+        let sid = live.session().to_owned();
+        if sid.is_empty() {
+            return;
+        }
+        let wake = live.wake();
+        self.settings.mutate(server, wake, move |s| {
+            settings::archive_session(s, &sid, true)
+        });
+    }
+
+    fn remove_saved_permission(&mut self, id: String) {
+        let Some(live) = &self.live else { return };
+        let Some(server) = live.server() else { return };
+        let wake = live.wake();
+        self.settings.mutate(server, wake, move |s| {
+            settings::remove_saved_permission(s, &id)
+        });
+    }
+
+    fn save_edited_permission(&mut self, id: String, project_id: String) {
+        let Some(live) = &self.live else { return };
+        let Some(server) = live.server() else { return };
+        let action = self.settings.perm_action.text.trim().to_owned();
+        let resource = self.settings.perm_resource.text.trim().to_owned();
+        if action.is_empty() || resource.is_empty() {
+            return;
+        }
+        let wake = live.wake();
+        self.settings.mutate(server, wake, move |s| {
+            settings::update_saved_permission(s, &id, project_id, action, resource)
+        });
+    }
+
+    fn run_mcp_action(&mut self, name: String, action: &'static str) {
+        let Some(live) = &self.live else { return };
+        let Some(server) = live.server() else { return };
+        let dir = live.directory().to_owned();
+        let wake = live.wake();
+        self.settings.mutate(server, wake, move |s| {
+            settings::mcp_action(s, &name, &dir, action)
+        });
+    }
+
+    fn check_server_plugins(&mut self) {
+        let Some(live) = &self.live else { return };
+        let Some(server) = live.server() else { return };
+        let dir = live.directory().to_owned();
+        let wake = live.wake();
+        self.settings
+            .mutate(server, wake, move |s| settings::check_plugins(s, &dir));
+    }
+
+    fn update_server_plugins(&mut self) {
+        let Some(live) = &self.live else { return };
+        let Some(server) = live.server() else { return };
+        let targets: Vec<String> = self
+            .settings
+            .data
+            .plugins
+            .iter()
+            .filter(|pl| pl.updatable)
+            .map(|pl| pl.id.clone())
+            .collect();
+        if targets.is_empty() {
+            return;
+        }
+        let dir = live.directory().to_owned();
+        let wake = live.wake();
+        self.settings.mutate(server, wake, move |s| {
+            settings::update_plugins(s, &dir, targets)
+        });
+    }
+
+    fn apply_settings_update(&mut self, applied: settings::Applied) {
+        let mut reload = false;
+        match applied {
+            settings::Applied::ProjectUpdated {
+                project_id,
+                name,
+                start_command,
+                icon_color,
+            } => {
+                if let Some(live) = &mut self.live
+                    && let Some(proj) = live.index.projects.iter_mut().find(|p| p.id == project_id)
+                {
+                    if let Some(n) = name {
+                        proj.title = n;
+                    }
+                    if let Some(cmd) = start_command {
+                        proj.start_command = cmd;
+                    }
+                    if let Some(color) = icon_color {
+                        proj.icon_color = color;
+                    }
+                }
+            }
+            settings::Applied::WorktreesRefreshed(project_id, dirs) => {
+                if let Some(live) = &mut self.live
+                    && let Some(proj) = live.index.projects.iter_mut().find(|p| p.id == project_id)
+                {
+                    for dir in dirs {
+                        if !proj
+                            .directories
+                            .iter()
+                            .any(|existing| connection::same_dir(existing, &dir))
+                        {
+                            proj.directories.push(dir);
+                        }
+                    }
+                }
+            }
+            settings::Applied::SessionRenamed(sid, title) => {
+                if let Some(live) = &mut self.live
+                    && let Some(entry) = live.index.sessions.iter_mut().find(|s| s.id == sid)
+                {
+                    entry.title = title;
+                }
+            }
+            settings::Applied::SessionArchived(sid, true) => {
+                if let Some(live) = &mut self.live {
+                    live.index.sessions.retain(|s| s.id != sid);
+                    let project = live.project().to_owned();
+                    let dir = live.directory().to_owned();
+                    self.choose_directory(&project, &dir);
+                }
+            }
+            settings::Applied::Reloaded
+            | settings::Applied::McpChanged(_)
+            | settings::Applied::PluginsUpdated => reload = true,
+            _ => {}
+        }
+        if reload
+            && self.settings.open
+            && let Some(live) = &self.live
+            && let Some(server) = live.server()
+        {
+            self.settings.load(
+                server,
+                live.project().to_owned(),
+                live.directory().to_owned(),
+                live.session().to_owned(),
+                live.wake(),
+            );
+        }
     }
 }
 
 fn render(s: &Workbench, cx: &mut Cx<Workbench>) -> El {
     session_view::scroller::set_device_scale(cx.env().scale);
     let p = &pal(cx.system_dark());
+    let insets = cx.chrome_insets();
     let sidebar = if let Some(live) = &s.live {
-        ui::sidebar(live, &s.search, p)
+        ui::sidebar(live, &s.search, insets, p)
     } else {
-        ui::fixture_sidebar(p)
+        ui::fixture_sidebar(insets, p)
     };
     row()
         .w_full()
@@ -244,11 +542,17 @@ fn render(s: &Workbench, cx: &mut Cx<Workbench>) -> El {
                 ),
         )
         .children(session_view::overlays(s, p, cx))
+        .children(s.settings.open.then(|| ui::settings_modal(s, p)))
 }
 
 fn poll(s: &mut Workbench, now: f64, tx: &mut Tx) -> bool {
     s.clock = now;
-    let changed = s.update();
+    let mut changed = s.update();
+    let (settings_changed, applied) = s.settings.poll();
+    changed |= settings_changed;
+    if let Some(a) = applied {
+        s.apply_settings_update(a);
+    }
     changed | session_view::poll(s, now, tx)
 }
 
@@ -257,6 +561,7 @@ fn workbench() -> Workbench {
         talk: Some(fixture()),
         live: None,
         drafts: Default::default(),
+        settings: Default::default(),
         search: rune::TextEdit::new(""),
         wake: None,
         headless: false,
@@ -278,9 +583,12 @@ fn main() {
         }),
         poll: Some(poll),
         on_key: Some(handle_key),
-        ..AppSpec::new("Rune Workbench", (1080.0, 720.0), workbench, render)
+        ..AppSpec::new("ocdesk", (1080.0, 720.0), workbench, render)
     };
-    App::new(spec).gpu_backend(rune::GpuBackend::Metal).run();
+    App::new(spec)
+        .titlebar(rune::Titlebar::new(ui::TITLEBAR_H))
+        .gpu_backend(rune::GpuBackend::Metal)
+        .run();
 }
 
 #[cfg(test)]

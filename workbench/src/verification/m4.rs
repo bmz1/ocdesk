@@ -271,17 +271,22 @@ fn shortcuts_search_dark_resize_copy_and_long_conversation() {
         id: "p1".into(),
         title: "Alpha".into(),
         directory: "/a".into(),
+        directories: vec!["/a".into()],
+        start_command: String::new(),
+        icon_color: String::new(),
     });
     live.index.sessions = vec![
         connection::Entry {
             id: "ses_long".into(),
             title: "Migration plan".into(),
             project: "p1".into(),
+            directory: "/a".into(),
         },
         connection::Entry {
             id: "ses_other".into(),
             title: "Billing audit".into(),
             project: "p1".into(),
+            directory: "/a".into(),
         },
     ];
     live.set_fixture_selection("p1", "ses_long");
