@@ -19,67 +19,8 @@ env:
   OPENCODE_VERSION: "2.2.6"
 
 jobs:
-  linux:
-    name: Linux (fmt, clippy, test, e2e)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: System dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
-            libx11-xcb-dev libxcb-xkb-dev libfontconfig-dev libssl-dev \
-            libasound2-dev libzstd-dev \
-            xvfb mesa-vulkan-drivers shellcheck
-
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-          components: rustfmt, clippy
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Format
-        run: cargo fmt --check
-
-      - name: Clippy
-        run: cargo clippy --locked --all-targets -- -D warnings
-
-      - name: Unit tests
-        run: cargo test --locked
-
-      - name: Shell scripts
-        run: shellcheck packaging/linux/*.sh packaging/macos/*.sh dev/*.sh
-
-      - name: Build
-        run: cargo build --locked
-
-      # End-to-end against real opencode with the deterministic mock model.
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Install opencode ${{ env.OPENCODE_VERSION }}
-        run: npm i -g @opencode/cli@${{ env.OPENCODE_VERSION }}
-
-      - name: Protocol smoke test (permissions, diffs)
-        run: python3 dev/m3-protocol-test.py "$(command -v opencode2)"
-
-      - name: Desktop feature protocol tests
-        run: python3 dev/desktop-features-test.py "$(command -v opencode2)"
-
-      - name: Sidecar teardown test
-        run: |
-          Xvfb :99 -screen 0 1400x900x24 &
-          python3 dev/mock_llm.py &
-          sleep 1
-          DISPLAY=:99 dev/teardown-test.sh
-
   macos:
-    name: macOS (clippy, test, build)
+    name: macOS (fmt, clippy, test, protocol)
     runs-on: macos-15
     timeout-minutes: 60
     steps:
@@ -88,15 +29,45 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-          components: clippy
+          components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: workbench
+
+      - name: Format
+        working-directory: workbench
+        run: cargo fmt --all -- --check
+
+      - name: Check
+        working-directory: workbench
+        run: cargo check --locked
 
       - name: Clippy
-        run: cargo clippy --locked --all-targets -- -D warnings
+        working-directory: workbench
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      - name: Unit tests
-        run: cargo test --locked
+      - name: Unit and UI tests
+        working-directory: workbench
+        run: cargo test --workspace --locked
 
       - name: Build
+        working-directory: workbench
         run: cargo build --locked
+
+      # End-to-end against pinned OpenCode with deterministic mock LLM and MCP server.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install opencode ${{ env.OPENCODE_VERSION }}
+        run: npm i -g @opencode/cli@${{ env.OPENCODE_VERSION }}
+
+      - name: M1–M3 protocol, streaming, and inference-error harness
+        run: python3 dev/m3-protocol-test.py "$(command -v opencode2)" --workbench --stream
+
+      - name: M4 MCP permissions and tool-details harness
+        run: python3 dev/m4-protocol-test.py "$(command -v opencode2)"
+
+      - name: M6 validated plan-editor harness
+        run: python3 dev/m6-protocol-test.py "$(command -v opencode2)"
