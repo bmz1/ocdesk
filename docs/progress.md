@@ -1,9 +1,10 @@
-# Rune Workbench · M2 passed
+# Rune Workbench · M3 fixtures passed (live gateway pending)
 
-Base ocdesk `7508c9472703dd4a87f6f24ff53c5a75642ed629`. The GPUI app and
-pre-existing working tree changes are untouched. The standalone workspace
-is under `workbench/`. See [embedding evidence](embedding.md) for source
-links, host contract, screenshots and dependency reproduction.
+Base ocdesk `7508c9472703dd4a87f6f24ff53c5a75642ed629`, M2 commit `9c62fb4`.
+Branch: `feat/rune-workbench-m3`; pre-existing deleted `docs/*` files,
+`docs/rune-workbench-plan.md`, and `mise.toml` were preserved untouched.
+Standalone workspace: `workbench/`. See [embedding evidence](embedding.md) and
+[protocol notes](protocol.md).
 
 - OpenCode dev snapshot `749499592f03a9d566f94e3a5feadb7f13cef7a8`
 - Rune `https://github.com/anomalyco/rune` at `591bc516d500b169855c176a50eab40f38c11dec`
@@ -12,35 +13,77 @@ links, host contract, screenshots and dependency reproduction.
   `cargo update -p ureq --precise 3.5.0` matched upstream and passed
   `cargo check` in isolation. Keep the lockfile when rebuilding.
 
+## M3 · Validate the internal inference path
+
+Status: **fixture checks passed; live LiteLLM gateway verification pending**.
+No approved company LiteLLM host, virtual key, alias list, or gateway log
+access is available in this environment, so no live gateway test was claimed.
+
+- **Changes**: Native `SESSION MODEL` selector (`workbench/src/models.rs`,
+  `workbench/src/main.rs`, `workbench/src/connection.rs`,
+  `workbench/src/sessions.rs`, `workbench/src/turn.rs`) after evaluating
+  `opencode-pickers` (29 files, heavy host/UI coupling; see
+  [protocol notes](protocol.md)). Fail-closed `WORKBENCH_PROVIDER` filter;
+  no fallback to the first catalog entry or old model after a failed switch;
+  sanitized `model_error` from HTTP status and structured `error.type`
+  (`provider.auth`, `provider.no-route`, `provider.rate-limit`,
+  `provider.internal`), including `session.retry.scheduled` while staying
+  `Running` and clearing on `session.execution.succeeded` / `send` /
+  `retry_prompt` / `select_model`. Empty picker renders `"No accessible models"`.
+  Added sanitized [opencode-litellm.example.json](examples/opencode-litellm.example.json)
+  (verified `{env:...}` interpolation against OpenCode 2.2.6).
+- **Fixture & harness evidence** (real OpenCode 2.2.6 + `dev/mock_llm.py`):
+  - From `workbench/`: `cargo fmt --all -- --check`, `cargo check --locked`,
+    `cargo clippy --workspace --all-targets --locked -- -D warnings`, and
+    `cargo test --workspace --locked` passed (`14 passed; 0 failed; 4 ignored`).
+    Unit/loopback coverage includes revoked alias non-fallback, sanitized
+    `401`/`403`/`429`/`503` and `provider.no-route`, `session.retry.scheduled`,
+    and rejected model switch blocking submission on the old model.
+  - From root: `python3 dev/m3-protocol-test.py /tmp/m0-cli/node_modules/.bin/opencode2 --workbench --stream`
+    passed (fixture only): `fixture-chat` persisted across session switches
+    and 2 headless GUI launches, tool call (`tool:edit`) ran on `fixture-chat`,
+    `mock.log` correlated `x-litellm-call-id` (`request_id=fixture-N`),
+    `live_inference_errors` verified `401`/`403` (`Phase::Failed`) and
+    `429`/`503` (`session.retry.scheduled`, `Phase::Running`, stopped cleanly)
+    without leaking `private-` diagnostics, and `fixture-denied` failed both in
+    OpenCode (`provider.no-route` after a `204` switch) and directly at the mock
+    endpoint (`403`).
+  - From root: `cargo fmt --all -- --check`,
+    `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`
+    (`206 passed; 0 failed; 1 ignored` release-feed test),
+    `python3 -m py_compile dev/m3-protocol-test.py dev/mock_llm.py dev/workbench_stream.py`,
+    and `python3 dev/desktop-features-test.py /tmp/m0-cli/node_modules/.bin/opencode2`
+    passed.
+- **Exceptions**: `shellcheck` is not installed locally (`/opt/homebrew/bin/shellcheck`
+  missing; sandbox returned `operation not permitted` on `shellcheck`); no `.sh`
+  files were modified. Apple `ld` emits the existing compact-unwind debug warning.
+- **Remaining risks / blockers**:
+  - Live LiteLLM gateway verification (request ID correlation, approved aliases,
+    streaming, cancellation, tool calling, expired auth, rate limits, outage,
+    and disallowed-model enforcement on the real gateway) is blocked on company
+    gateway config and a dedicated dev identity.
+  - OpenCode 2.2.6 `POST /api/session/{id}/model` returns `204` for unknown
+    models and `/api/model` echoes provider `settings` (including `apiKey`);
+    enforce routing on the server (`enabled_providers`, `model`, `small_model`)
+    and gateway, and never log raw `/api/model` responses.
+  - `session-view` renders `Assistant.error` messages returned by OpenCode
+    history directly in the timeline; only Workbench's status banner is
+    sanitized by `models::inference_error`.
+- **Next smallest task**: Obtain the approved LiteLLM config, server-side
+  `LITELLM_VIRTUAL_KEY`, and alias IDs; run the live M3 checklist against the
+  company gateway and record the sanitized gateway request ID evidence before
+  starting M4.
+
 ## M2 · Send, stream, cancel and recover
 
 Base `c73e9f3`. Pins unchanged. [Launch and protocol](protocol.md).
 Run `WORKBENCH_SERVER=discover cargo run --locked` in workbench with
 an existing local server. Unset keeps the M0 fixture. Drafts are in memory.
 
-- From workbench, `cargo fmt --all -- --check`, `cargo check --locked`,
-  `cargo clippy --workspace --all-targets --locked -- -D warnings` and
-  `cargo test --workspace --locked` passed. 10 deterministic tests passed,
-  3 opt-in tests run separately. Coverage includes a delta during snapshot,
-  gap recovery, 100 deltas below a scrolled viewport, project/session
-  drafts, late replies and an intentionally lost POST response. The last
-  case queried history and inbox before an explicit retry with the same ID.
-- From the root, `python3 dev/m3-protocol-test.py /tmp/m0-cli/node_modules/.bin/opencode2 --workbench --stream`
-  passed. Real authenticated 2.2.6 server, deterministic model, Rune
-  headless input. Created a session, verified IME preedit, Shift+Enter
-  newline and Enter submission, observed partial text and interrupted it.
-  REST matched 3 ordered messages after stopping and 4 in the other session.
-  A relay closed the SSE socket mid-answer. After reconnect, 6 message IDs
-  in order and 251 answer bytes matched REST, with exactly two user turns.
-  A fresh test process matched again. Two actual GUI binary launches found
-  the second prompt and answer in their element trees on the same server.
-- Root fmt, check, strict Clippy, ShellCheck and desktop features passed
-  using the commands below. Root tests passed 206 with one ignored feed test.
+- M2 checks passed at commit `9c62fb4` (10 deterministic tests, 3 opt-in live
+  tests, SSE disconnect/reconnect relay, 2 GUI launches, root 206 tests).
 - No open M2 blocker. A gapped step can pause until authoritative text
-  arrives. Native OS keyboard and IME behavior and LiteLLM were not tested.
-  The existing debug linker warning remains.
-- Next action for M3 is to obtain approved LiteLLM aliases and a dedicated
-  development identity before verifying gateway routing.
+  arrives. Native OS keyboard and IME behavior were not tested.
 
 ## M1 · Read a live session
 

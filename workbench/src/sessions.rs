@@ -40,6 +40,7 @@ pub struct Sessions {
     writes: mpsc::Sender<(Ticket, Receipt)>,
     receipts: mpsc::Receiver<(Ticket, Receipt)>,
     pub creating: bool,
+    pub show_models: bool,
     pub now: i64,
     jobs: mpsc::Sender<(Ticket, Job)>,
     results: mpsc::Receiver<(Ticket, ResultMessage)>,
@@ -88,6 +89,7 @@ impl Sessions {
             writes,
             receipts,
             creating: false,
+            show_models: false,
             now: 0,
             jobs,
             results,
@@ -141,6 +143,8 @@ impl Sessions {
         self.online = false;
         self.projection = Projection::default();
         for turn in self.turns.values_mut() {
+            turn.switching = false;
+            turn.model_error = None;
             if turn.pending.is_some() {
                 turn.phase = Phase::Checking
             }
@@ -163,6 +167,7 @@ impl Sessions {
             return;
         }
 
+        self.show_models = false;
         self.ticket.project = project.into();
         let mut matches = self.index.sessions.iter().filter(|s| s.project == project);
         let selected = session
@@ -329,7 +334,8 @@ impl Sessions {
                     .event(kind, &event.data);
                 let refresh = matches!(
                     kind,
-                    "session.execution.succeeded"
+                    "session.model.selected"
+                        | "session.execution.succeeded"
                         | "session.execution.interrupted"
                         | "session.execution.failed"
                         | "permission.asked"
@@ -371,6 +377,27 @@ impl Sessions {
         self.creating = true;
         self.write(move |s, _| Receipt::Create(s.create(&dir)));
     }
+    pub fn select_model(&mut self, model: crate::models::Model) {
+        if !self.online || self.projection.loading {
+            return;
+        }
+        let Some(turn) = self.turns.get_mut(&self.ticket.session) else {
+            return;
+        };
+        if turn.switching
+            || turn.phase.busy()
+            || turn.pending.is_some()
+            || !turn.catalog.choices.contains(&model)
+        {
+            return;
+        }
+        turn.requested = Some(model.clone());
+        turn.switching = true;
+        turn.model_error = None;
+        self.show_models = false;
+        self.write(move |s, id| Receipt::Model(s.switch_model(id, &model)));
+    }
+
     pub fn send(&mut self, text: String) -> bool {
         if !self.online
             || self.session().is_empty()
@@ -380,9 +407,10 @@ impl Sessions {
             return false;
         }
         let turn = self.turns.entry(self.ticket.session.clone()).or_default();
-        if turn.phase.busy() || turn.pending.is_some() {
+        if !turn.model_ready() || turn.phase.busy() || turn.pending.is_some() {
             return false;
         }
+        turn.model_error = None;
         let id = opencode_kit::client::message_id();
         turn.pending = Some((id.clone(), text.clone()));
         turn.phase = Phase::Sending;
@@ -394,9 +422,11 @@ impl Sessions {
             return;
         }
         if let Some(t) = self.turns.get_mut(&self.ticket.session)
+            && t.model_ready()
             && t.phase == Phase::Retry
             && let Some((id, text)) = t.pending.clone()
         {
+            t.model_error = None;
             t.phase = Phase::Sending;
             self.write(move |s, sid| Receipt::Prompt(id.clone(), s.prompt(sid, &id, &text)));
         }
@@ -414,6 +444,13 @@ impl Sessions {
             ticket.project == self.ticket.project && ticket.session == self.ticket.session;
         let turn = self.turns.entry(ticket.session.clone()).or_default();
         match receipt {
+            Receipt::Model(result) => {
+                turn.switching = false;
+                turn.model_error = result.err().map(|e| e.label());
+                if selected {
+                    self.refresh()
+                }
+            }
             Receipt::Create(result) => {
                 self.creating = false;
                 match result {
@@ -440,6 +477,7 @@ impl Sessions {
                         turn.phase = Phase::Running
                     }
                 } else {
+                    turn.model_error = result.err().map(|e| e.label());
                     turn.phase = Phase::Checking;
                     if selected {
                         self.refresh()

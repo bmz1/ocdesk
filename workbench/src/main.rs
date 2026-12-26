@@ -1,5 +1,6 @@
 mod composer;
 mod connection;
+mod models;
 mod sessions;
 mod stream;
 mod turn;
@@ -108,12 +109,47 @@ fn sidebar(live: &Sessions, p: &session_view::palette::Pal) -> El {
             .fill(if active { p.pressed } else { p.layer1 })
             .child(text(title).color(p.text))
     };
-    list = list
-        .child(
-            button("retry".into(), "Retry connection".into(), false)
-                .on_press(|s: &mut Workbench, _: &mut Tx| s.select(None)),
-        )
-        .child(text("PROJECTS").color(p.muted));
+    list = list.child(
+        button("retry".into(), "Retry connection".into(), false)
+            .on_press(|s: &mut Workbench, _: &mut Tx| s.select(None)),
+    );
+    if let Some(turn) = live.turn() {
+        let catalog = &turn.catalog;
+        let label = if turn.switching {
+            "Changing model…".into()
+        } else if let Some(m) = catalog.available() {
+            m.label()
+        } else {
+            "Choose a model".into()
+        };
+        list = list.child(text("SESSION MODEL").color(p.muted)).child(
+            button("model-menu".into(), label, live.show_models).on_press(
+                |s: &mut Workbench, _: &mut Tx| {
+                    let live = s.live.as_mut().unwrap();
+                    live.show_models = !live.show_models;
+                },
+            ),
+        );
+        if live.show_models {
+            if catalog.choices.is_empty() {
+                list = list.child(text("No accessible models").color(p.muted));
+            }
+            for m in &catalog.choices {
+                let choice = m.clone();
+                list = list.child(
+                    button(
+                        format!("model-{}", m.label()),
+                        m.label(),
+                        Some(m) == catalog.available(),
+                    )
+                    .on_press(move |s: &mut Workbench, _: &mut Tx| {
+                        s.live.as_mut().unwrap().select_model(choice.clone())
+                    }),
+                );
+            }
+        }
+    }
+    list = list.child(text("PROJECTS").color(p.muted));
     for project in &live.index.projects {
         let id = project.id.clone();
         list = list.child(
@@ -297,6 +333,13 @@ fn render(s: &Workbench, cx: &mut Cx<Workbench>) -> El {
                     col()
                         .w_full()
                         .center()
+                        .children(turn.and_then(|t| {
+                            let hint = t.model_error.or_else(|| {
+                                (!t.switching && !t.model_ready())
+                                    .then_some("Model unavailable · Select an accessible model")
+                            });
+                            hint.map(|msg| text(msg).color(p.text))
+                        }))
                         .child(bar)
                         .child(session_view::composer::dock(s, p))
                 })),

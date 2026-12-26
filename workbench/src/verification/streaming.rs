@@ -80,6 +80,21 @@ fn live_turns() {
         l.session() != prior && t.is_some()
     });
     let sid = host.active_session_id().unwrap().to_owned();
+    let live = host.live.as_mut().unwrap();
+    let catalog = &live.turn().unwrap().catalog;
+    assert_eq!(catalog.available().unwrap().id, "mock-1");
+    assert!(catalog.choices.iter().all(|m| m.provider == "mock"));
+    let alias = catalog
+        .choices
+        .iter()
+        .find(|m| m.id == "fixture-chat")
+        .unwrap()
+        .clone();
+    live.select_model(alias.clone());
+    wait(&mut host, "session model changed", |l, _| {
+        let turn = l.turn().unwrap();
+        !turn.switching && l.status == "Connected" && turn.catalog.available() == Some(&alias)
+    });
     use session_view::composer::ComposerHost;
     let mut rt = rune::Runtime::new(host, render, (1080., 720.), rune::Env::new(true, 1.));
     for frame in 0..10 {
@@ -141,8 +156,30 @@ fn live_turns() {
         t.as_ref().is_some_and(|t| t.session == prior)
     });
     compare(&host);
+    assert_eq!(
+        host.live
+            .as_ref()
+            .unwrap()
+            .turn()
+            .unwrap()
+            .catalog
+            .available()
+            .unwrap()
+            .id,
+        "mock-1"
+    );
     host.select(Some((&project, Some(&sid))));
     wait(&mut host, "returned", |_, t| t.is_some());
+    assert_eq!(
+        host.live
+            .as_ref()
+            .unwrap()
+            .turn()
+            .unwrap()
+            .catalog
+            .available(),
+        Some(&alias)
+    );
     let before = answer(host.talk.as_ref().unwrap()).len();
     assert!(host.live.as_mut().unwrap().send("slow reconnect".into()));
     wait(&mut host, "second stream", |_, t| {
@@ -180,6 +217,64 @@ fn live_restart() {
     let mut rt = rune::Runtime::new(host, render, (1080., 720.), rune::Env::new(true, 1.));
     for frame in 0..10 {
         rt.frame(frame as f64 / 60.);
+    }
+}
+
+#[test]
+#[ignore = "run via dev/m3-protocol-test.py --workbench --stream"]
+fn live_inference_errors() {
+    let mut host = open();
+    let model = host
+        .live
+        .as_ref()
+        .unwrap()
+        .turn()
+        .unwrap()
+        .catalog
+        .available()
+        .cloned()
+        .unwrap();
+    assert_eq!(model.id, "fixture-chat");
+    for (prompt, expected, retries) in [
+        (
+            "simulate:401",
+            "Authentication expired · Sign in through OpenCode",
+            false,
+        ),
+        ("simulate:403", "Model unavailable · Check access", false),
+        ("simulate:429", "Rate limited · Try again later", true),
+        ("simulate:503", "Inference service unavailable", true),
+    ] {
+        let prior = host.live.as_ref().unwrap().session().to_owned();
+        host.live.as_mut().unwrap().create();
+        wait(&mut host, "error session created", |l, t| {
+            l.session() != prior && t.is_some()
+        });
+        host.live.as_mut().unwrap().select_model(model.clone());
+        wait(&mut host, "error session model ready", |l, _| {
+            l.turn().is_some_and(|t| {
+                !t.switching && l.status == "Connected" && t.catalog.available() == Some(&model)
+            })
+        });
+        assert!(host.live.as_mut().unwrap().send(prompt.into()));
+        let want_phase = if retries {
+            Phase::Running
+        } else {
+            Phase::Failed
+        };
+        wait(&mut host, prompt, |l, _| {
+            l.turn()
+                .is_some_and(|t| t.phase == want_phase && t.model_error == Some(expected))
+        });
+        let turn = host.live.as_ref().unwrap().turn().unwrap();
+        assert_eq!(turn.catalog.available(), Some(&model));
+        assert!(!turn.model_error.unwrap().contains("private"));
+        if retries {
+            host.live.as_mut().unwrap().stop();
+            wait(&mut host, "retry stopped", |l, _| {
+                l.turn().is_some_and(|t| t.phase == Phase::Stopped)
+            });
+        }
     }
 }
 
@@ -223,6 +318,7 @@ fn no_retry_until_authoritative_admission_check() {
         ..Default::default()
     };
     let mut snapshot = Snapshot {
+        catalog: Ok(Default::default()),
         talk: Transcript::new(SESSION.into(), vec![]),
         active: false,
         permissions: vec![json!({"id":"permission"})],
