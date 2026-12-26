@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """M3 contract smoke test against real opencode 2.2.6 + the deterministic model.
 
-Usage: python3 dev/m3-protocol-test.py [/path/to/opencode2]
+Usage: python3 dev/m3-protocol-test.py [/path/to/opencode2] [--workbench]
 Uses a temporary repository and config/data directories; no provider keys needed.
 """
 import json
@@ -109,6 +109,32 @@ def main():
                 assert tools, "tool must appear in REST history"
                 status = tools[0]["state"]["status"]
                 assert status == ("error" if decision == "reject" else "completed"), tools
+                if decision == "once" and "--workbench" in sys.argv[2:]:
+                    expected = work / "history.json"
+                    expected.write_text(json.dumps(history))
+                    state = work / "state" / "opencode"
+                    state.mkdir(parents=True, exist_ok=True)
+                    (state / "service.json").write_text(json.dumps({
+                        "url": base, "password": env["OPENCODE_SERVER_PASSWORD"],
+                    }))
+                    # Isolate discovery only in the test binary. Cargo shims can use
+                    # XDG_STATE_HOME for their own toolchain configuration.
+                    build = subprocess.run(
+                        ["cargo", "test", "--locked", "--no-run", "--message-format=json"],
+                        cwd=ROOT / "workbench", check=True, stdout=subprocess.PIPE, text=True,
+                    )
+                    test_binary = next(a["executable"] for a in map(json.loads, build.stdout.splitlines())
+                                       if a.get("executable") and a["target"]["name"] == "rune-workbench")
+                    for endpoint in (base, "discover"):
+                        client = dict(os.environ, WORKBENCH_SERVER=endpoint, WORKBENCH_EXPECTED=str(expected),
+                                      XDG_STATE_HOME=str(state.parent), OPENCODE_DESKTOP_SERVER_CHANNEL="default")
+                        client.pop("OPENCODE_SERVER_PASSWORD", None)
+                        if endpoint == base:
+                            client["OPENCODE_SERVER_PASSWORD"] = env["OPENCODE_SERVER_PASSWORD"]
+                        subprocess.run(
+                            [test_binary, "live_history", "--ignored", "--nocapture"],
+                            cwd=ROOT / "workbench", check=True, timeout=300, env=client,
+                        )
                 if decision == "always":
                     diffs = request(f"/api/session/{sid}/diff?context=3")["data"]
                     assert any(f["file"].endswith("mock_note.txt") and f["additions"] == 2 and "+line one" in f["patch"] for f in diffs), diffs

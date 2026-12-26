@@ -18,3 +18,5 @@ rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "591bc5
 rune-knobs = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
 serde_json = "1"
 rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
+base64 = "0.23"
+ureq = { version = "=3.5.0", default-features = false }

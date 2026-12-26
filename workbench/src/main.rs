@@ -1,8 +1,11 @@
+mod connection;
+mod sessions;
 use opencode_kit::model::{Transcript, parse_messages};
 use rune::{App, AppSpec, Cx, El, Key, Tx, col, row, text};
 use rune_knobs::Knobs;
 use serde_json::json;
 use session_view::{TimelineHost, ViewState, palette::pal};
+use sessions::Sessions;
 
 const SESSION: &str = "ses_temperature";
 const NOW: i64 = 1_700_000_000_000;
@@ -31,7 +34,11 @@ fn fixture() -> Transcript {
 }
 
 struct Workbench {
-    talk: Transcript,
+    talk: Option<Transcript>,
+    live: Option<Sessions>,
+    wake: Option<rune::Waker>,
+    headless: bool,
+    base_ms: i64,
     view: ViewState,
     knobs: Knobs,
     clock: f64,
@@ -45,54 +52,152 @@ impl TimelineHost for Workbench {
         self.clock
     }
     fn now_ms(&self) -> i64 {
-        NOW + (self.clock * 1000.0) as i64
+        self.base_ms + (self.clock * 1000.0) as i64
     }
     fn active_session_id(&self) -> Option<&str> {
-        Some(SESSION)
+        self.talk.as_ref().map(|t| t.session.as_str())
     }
     fn with_transcript<R>(&self, id: &str, f: impl FnOnce(&Transcript) -> R) -> Option<R> {
-        (id == self.talk.session).then(|| f(&self.talk))
+        self.talk.as_ref().filter(|t| t.session == id).map(f)
     }
     session_view::delegate_view_state!(view);
+}
+
+fn sidebar(live: &Sessions, p: &session_view::palette::Pal) -> El {
+    let mut list = col()
+        .key("navigation")
+        .w(255.0)
+        .h_full()
+        .scroll(rune::ScrollSpec {
+            stick_bottom: false,
+        })
+        .fill(p.bg_deep)
+        .padding(16.0)
+        .gap(8.0)
+        .child(
+            text("Rune Workbench")
+                .font(rune::TextStyle::new(18., 650.))
+                .color(p.text),
+        )
+        .child(text(format!("OpenCode {}", live.version)).color(p.muted))
+        .child(text(live.status).color(p.text));
+    let button = |key: String, title: String, active: bool| {
+        col()
+            .key(key)
+            .w_full()
+            .padding(8.)
+            .radius(6.)
+            .fill(if active { p.pressed } else { p.layer1 })
+            .child(text(title).color(p.text))
+    };
+    list = list
+        .child(
+            button("retry".into(), "Retry connection".into(), false)
+                .on_press(|s: &mut Workbench, _: &mut Tx| s.select(None)),
+        )
+        .child(text("PROJECTS").color(p.muted));
+    for project in &live.index.projects {
+        let id = project.id.clone();
+        list = list.child(
+            button(
+                format!("project-{id}"),
+                project.title.clone(),
+                live.project() == id,
+            )
+            .on_press(move |s: &mut Workbench, _: &mut Tx| s.select(Some((&id, None)))),
+        );
+    }
+    list = list.child(text("RECENT SESSIONS").color(p.muted));
+    for session in live
+        .index
+        .sessions
+        .iter()
+        .filter(|s| s.project == live.project())
+    {
+        let id = session.id.clone();
+        let project = session.project.clone();
+        list = list.child(
+            button(
+                format!("session-{id}"),
+                session.title.clone(),
+                live.session() == id,
+            )
+            .on_press(move |s: &mut Workbench, _: &mut Tx| s.select(Some((&project, Some(&id))))),
+        );
+    }
+    list
+}
+
+impl Workbench {
+    fn setup(&mut self, wake: rune::Waker, headless: bool, base: Option<String>) {
+        self.headless = headless;
+        self.wake = Some(wake.clone());
+        self.view.setup(wake.clone(), headless);
+        if let Some(base) = base {
+            self.base_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as i64;
+            let mut live = Sessions::new(base, wake);
+            live.retry();
+            self.live = Some(live);
+            self.talk = None;
+        }
+    }
+
+    fn select(&mut self, selection: Option<(&str, Option<&str>)>) {
+        let Some(live) = &mut self.live else { return };
+        self.talk = None;
+        self.view = ViewState::default();
+        self.view.setup(self.wake.clone().unwrap(), self.headless);
+        match selection {
+            Some((project, id)) => live.choose(project, id),
+            None => live.retry(),
+        }
+    }
 }
 
 fn render(s: &Workbench, cx: &mut Cx<Workbench>) -> El {
     session_view::scroller::set_device_scale(cx.env().scale);
     let p = &pal(cx.system_dark());
-    let sidebar = col()
-        .key("sidebar")
-        .w(220.0)
-        .h_full()
-        .fill(p.bg_deep)
-        .padding(18.0)
-        .gap(16.0)
-        .child(
-            text("Rune Workbench")
-                .font(rune::TextStyle::new(18.0, 650.0))
-                .color(p.text),
-        )
-        .child(
-            text("LOCAL FIXTURE")
-                .font(rune::TextStyle::new(11.0, 500.0))
-                .color(p.muted),
-        )
-        .child(
-            col()
-                .w_full()
-                .padding(10.0)
-                .radius(8.0)
-                .fill(p.pressed)
-                .child(
-                    text("Temperature lab")
-                        .font(rune::TextStyle::new(14.0, 500.0))
-                        .color(p.text),
-                ),
-        )
-        .child(
-            text("6 turns  ·  Read only")
-                .font(rune::TextStyle::new(12.0, 500.0))
-                .color(p.muted),
-        );
+    let sidebar = if let Some(live) = &s.live {
+        sidebar(live, p)
+    } else {
+        col()
+            .key("sidebar")
+            .w(220.0)
+            .h_full()
+            .fill(p.bg_deep)
+            .padding(18.0)
+            .gap(16.0)
+            .child(
+                text("Rune Workbench")
+                    .font(rune::TextStyle::new(18.0, 650.0))
+                    .color(p.text),
+            )
+            .child(
+                text("LOCAL FIXTURE")
+                    .font(rune::TextStyle::new(11.0, 500.0))
+                    .color(p.muted),
+            )
+            .child(
+                col()
+                    .w_full()
+                    .padding(10.0)
+                    .radius(8.0)
+                    .fill(p.pressed)
+                    .child(
+                        text("Temperature lab")
+                            .font(rune::TextStyle::new(14.0, 500.0))
+                            .color(p.text),
+                    ),
+            )
+            .child(
+                text("6 turns  ·  Read only")
+                    .font(rune::TextStyle::new(12.0, 500.0))
+                    .color(p.muted),
+            )
+    };
     row()
         .w_full()
         .h_full()
@@ -104,19 +209,33 @@ fn render(s: &Workbench, cx: &mut Cx<Workbench>) -> El {
                 .shrink()
                 .min_w(0.0)
                 .h_full()
-                .child(session_view::read_only(s, p, SESSION, Some(&s.talk))),
+                .child(match &s.talk {
+                    Some(t) if !t.messages.is_empty() => {
+                        session_view::read_only(s, p, &t.session, Some(t))
+                    }
+                    _ => {
+                        col().w_full().h_full().center().child(
+                            text(s.live.as_ref().map_or("Empty", |l| l.status)).color(p.muted),
+                        )
+                    }
+                }),
         )
         .children(session_view::overlays(s, p, cx))
 }
 
 fn poll(s: &mut Workbench, now: f64, tx: &mut Tx) -> bool {
     s.clock = now;
-    session_view::poll(s, now, tx)
+    let changed = s.live.as_mut().is_some_and(|l| l.poll(&mut s.talk));
+    changed | session_view::poll(s, now, tx)
 }
 
 fn workbench() -> Workbench {
     Workbench {
-        talk: fixture(),
+        talk: Some(fixture()),
+        live: None,
+        wake: None,
+        headless: false,
+        base_ms: NOW,
         view: ViewState::default(),
         knobs: Knobs::default(),
         clock: 0.0,
@@ -130,7 +249,7 @@ fn main() {
         setup: Some(|s: &mut Workbench, wake| {
             let headless = std::env::args()
                 .any(|a| matches!(a.as_str(), "--snap" | "--tree" | "--trace" | "--frames"));
-            s.view.setup(wake, headless);
+            s.setup(wake, headless, std::env::var("WORKBENCH_SERVER").ok());
         }),
         poll: Some(poll),
         on_key: Some(|s, ev, tx| {
@@ -154,7 +273,7 @@ mod tests {
     fn tool_result_survives_parsing() {
         let host = workbench();
         assert!(host.with_transcript("other", |_| ()).is_none());
-        let talk = &host.talk;
+        let talk = host.talk.as_ref().unwrap();
         assert_eq!(talk.messages.len(), 12);
         let Message::Assistant(answer) = talk.messages.last().unwrap() else {
             panic!("missing answer")
@@ -192,3 +311,6 @@ mod tests {
         assert!(selected.contains("Multiply"), "{selected:?}");
     }
 }
+
+#[cfg(test)]
+mod verification;
