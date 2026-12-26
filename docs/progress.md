@@ -1,9 +1,9 @@
-# Rune Workbench · M4 automated checks passed (pilot & live gateway pending)
+# Rune Workbench · M6 automated checks passed (M3–M5 live/pilot items pending)
 
-Base ocdesk `7508c9472703dd4a87f6f24ff53c5a75642ed629`, M2 `9c62fb4`, M3 `bb5fd86`.
-Branch: `feat/rune-workbench-m4`; pre-existing deleted `docs/*` files,
-`docs/rune-workbench-plan.md`, and `mise.toml` preserved untouched.
-Standalone workspace: `workbench/`. See
+Base ocdesk `7508c9472703dd4a87f6f24ff53c5a75642ed629`, M2 `9c62fb4`, M3 `bb5fd86`,
+M4 `4e77066`. Branch: `feat/rune-workbench-m6`; pre-existing deleted
+`docs/*` files, `docs/rune-workbench-plan.md`, and `mise.toml` preserved
+untouched. Standalone workspace: `workbench/`. See
 [embedding evidence](embedding.md) and [protocol notes](protocol.md).
 
 - OpenCode dev snapshot `749499592f03a9d566f94e3a5feadb7f13cef7a8`
@@ -13,67 +13,60 @@ Standalone workspace: `workbench/`. See
   `cargo update -p ureq --precise 3.5.0` matched upstream and passed
   `cargo check` in isolation. Keep the lockfile when rebuilding.
 
-## M4 · Tool interactions and daily use
+## Optional M6 · Pi Roam-style interactive views
 
-Status: **automated fixture and real OpenCode 2.2.6 MCP checks passed;
-internal-tester walkthrough, approved dev MCP, and live LiteLLM gateway
-verification pending**.
+Status: **automated checks and real OpenCode 2.2.6 harness passed**.
 
+- **rune-parts inspection** (`74949959`,
+  `packages/desktop/crates/rune-parts/src/{catalog,view}.rs`): parses
+  ```` ```ui ```` fences into 18 static catalog parts; `toggle`, `button`, and
+  `field` (`view.rs:254-273`) have no callbacks, state, IDs, or submission
+  events. `session-view::genui` renders them read-only.
 - **Changes**:
-  - [permissions.rs](../workbench/src/permissions.rs) + `connection.rs` +
-    `sessions.rs` + `turn.rs`: FIFO pending permission queue reusing
-    `opencode_kit::model::parse_permission`, exact action/resources/bounded
-    arguments display, `Allow once` (`"once"`) and `Deny` (`"reject"`) only,
-    duplicate-click guard (`Sending`), disconnect resets `Sending` → `Idle`
-    without inferring approval, `404` (`PermissionNotFoundError`) mapped to
-    `Failure::Stale` (drops dead request and shows stale notice), late receipt
-    after server removal ignored.
-  - [tools.rs](../workbench/src/tools.rs) + `connection.rs` + `main.rs`:
-    Extracts lightweight per-tool metadata during existing message pagination
-    (no transcript duplication) for a collapsible `Tools (N)` panel: tool name
-    plus nested Code Mode MCP tool names, status, elapsed time, one-line
-    summary, expandable output bounded to `4096` chars (ANSI/control stripped),
-    and non-`text` blocks shown safely as `[unsupported content: <type>] …`.
-  - [main.rs](../workbench/src/main.rs) + `sessions.rs`: `⌘N` new session,
-    `⌘K` session search (filters title/ID within selected project), `⌘M` model
-    menu, `⌘L` focus composer, `Escape` closes diagram/model menu/search
-    (ignored during IME composition).
-  - Harness: [workbench_mcp.py](../dev/workbench_mcp.py) (`lookup_note` and
-    `confirm_action` returning text + `resource_link`),
-    [m4-protocol-test.py](../dev/m4-protocol-test.py), `WORKBENCH_M4_MCP=1`
-    gate in `dev/mock_llm.py`, and
-    [verification/m4.rs](../workbench/src/verification/m4.rs).
+  - [plan_view.rs](../workbench/src/plan_view.rs): Versioned
+    ```` ```workbench-plan ```` JSON parser (`version == 1`), capped at 16 KiB,
+    `1..=50` tasks, unique ASCII IDs (`<= 64` chars), sanitized titles/details
+    (`<= 240` chars), allowlisted `allowed_actions` (`reorder`, `submit`),
+    `session_id` ownership check, and plain-text fallback for unsupported
+    versions / oversized / invalid payloads. Nested fences inside outer code
+    blocks are ignored. Unsent edits stay local across same-revision refreshes;
+    stale revisions and duplicate submissions are rejected; `reconcile` restores
+    submitted order from the canonical user prompt permutation and locks as
+    `Submitted`.
+  - [main.rs](../workbench/src/main.rs), [sessions.rs](../workbench/src/sessions.rs),
+    [turn.rs](../workbench/src/turn.rs): Fixed Rune task editor (`↑`/`↓`
+    reorder, `Submit reviewed plan`, `Show/Hide plan` toggle) routing follow-up
+    actions through OpenCode's ordinary prompt and M4 permission flow.
+  - Harness: [m6-protocol-test.py](../dev/m6-protocol-test.py),
+    `WORKBENCH_M6_PLAN=1` gate in [mock_llm.py](../dev/mock_llm.py), and
+    [verification/m6.rs](../workbench/src/verification/m6.rs).
 - **Evidence**:
   - From `workbench/`: `cargo fmt --all -- --check`, `cargo check --locked`,
     `cargo clippy --workspace --all-targets --locked -- -D warnings`, and
-    `cargo test --workspace --locked` passed (`17 passed; 0 failed; 5 ignored`).
-    Covers FIFO permission deny/allow/disconnect/stale-404/late-receipt,
-    tool elapsed time/4 KiB UTF-8 truncation/ANSI strip/unsupported blocks,
-    `⌘K`/`⌘M`/`⌘L`/`Escape` shortcuts, session filtering, text selection,
-    dark + light mode, resize (`1080×720` → `760×540`), and a 200-message
-    conversation with a 50 KiB tool output.
-  - From root: `python3 dev/m4-protocol-test.py /tmp/m0-cli/node_modules/.bin/opencode2`
-    passed (2.99s): `lookup_note` ran without prompting (1 call logged, elapsed
-    time + nested name extracted); `confirm_action` denied via `"reject"` left
-    `0` executions in `mcp.log`; SSE drop while unresolved restored the pending
-    request on reconnect; `"once"` executed `confirm_action` **exactly once**
-    and captured text + `note://demo/item`; double-reply returned `404`.
-  - Regressions passed: `python3 dev/m3-protocol-test.py /tmp/m0-cli/node_modules/.bin/opencode2 --workbench --stream`,
-    `python3 dev/desktop-features-test.py /tmp/m0-cli/node_modules/.bin/opencode2`,
-    and `py_compile` across all modified/new Python scripts.
-- **Exceptions**: `shellcheck` is not installed locally (no `.sh` files
-  modified). Apple `ld` emits the existing compact-unwind debug warning.
-  System clipboard copy (`⌘C`) and native OS `⌘` shortcut dispatch / resizing
-  were not manually exercised in a live window; headless Rune verified
-  `handle_key`, text selection, dark/light `Env`, and two viewport sizes.
-- **Remaining risks / blockers**:
-  - Internal tester walkthrough, approved company dev MCP server test, and
-    live LiteLLM gateway verification (from M3) require human/company access.
-  - Only `Allow once` and `Deny` are implemented (no `Always` rule saving).
-  - Unsaved drafts remain in memory only.
-- **Next smallest task**: Run the first-release workflow with an internal
-  tester against an approved dev MCP server and LiteLLM gateway, or begin M5
-  packaging prep.
+    `cargo test --workspace --locked` passed (`20 passed; 0 failed; 6 ignored`).
+  - From root: `python3 dev/m6-protocol-test.py /tmp/m0-cli/node_modules/.bin/opencode2`
+    passed (6.39s): received plan, reordered locally to `[t2, t3, t1]`,
+    submitted once (duplicate rejected), follow-up `devmcp.confirm_action`
+    triggered `permission.asked` and executed once on `Allow once`, agent
+    echoed the edited order, and a fresh `Sessions` client reopened the session
+    with `[t2, t3, t1]` restored and locked as `Submitted`.
+  - Regression: `python3 dev/m4-protocol-test.py /tmp/m0-cli/node_modules/.bin/opencode2`
+    passed; `py_compile` passed across all 6 Python harness scripts; secret scan
+    reported `no secrets found`.
+- **Exceptions**: Apple `ld` emits the existing compact-unwind debug warning.
+  `shellcheck` is not installed locally (no `.sh` files modified). Only
+  fixture/mock inference was used; live LiteLLM gateway verification (M3),
+  internal-tester walkthrough / live company MCP (M4), and M5 packaging remain
+  pending.
+- **Next smallest task**: Start M5 packaging prep (1,000-message benchmark,
+  persistence/Keychain, signed macOS `.app` bundle, and install/rollback docs).
+
+## M4 · Tool interactions and daily use
+
+Committed on `feat/rune-workbench-m4` (`4e77066`). Automated checks and
+`dev/m4-protocol-test.py` passed (`17 passed; 0 failed; 5 ignored`);
+internal-tester walkthrough, approved dev MCP server, and live LiteLLM gateway
+verification remain pending.
 
 ## M3 · Validate the internal inference path
 

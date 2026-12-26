@@ -43,6 +43,7 @@ pub struct Turn {
     pub pending: Option<(String, String)>,
     pub permissions: crate::permissions::Permissions,
     pub tools: Vec<crate::tools::ToolRow>,
+    pub plans: crate::plan_view::Plans,
 }
 impl Turn {
     // Don't submit on the previous model after an unsuccessful switch.
@@ -69,6 +70,7 @@ impl Turn {
         }
         self.permissions.reconcile(&s.permissions);
         self.tools = s.tools.clone();
+        self.plans.reconcile(&s.talk);
         if let Some((id, _)) = &self.pending {
             if s.talk.messages.iter().any(|m| m.id() == id)
                 || s.inbox

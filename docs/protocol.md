@@ -148,6 +148,38 @@ Run the isolated MCP harness from the repository root:
 python3 dev/m4-protocol-test.py /tmp/m0-cli/node_modules/.bin/opencode2
 ```
 
+## Interactive plan views (M6)
+
+`rune-parts` at pinned OpenCode `74949959` was inspected
+(`packages/desktop/crates/rune-parts/src/{catalog,view}.rs`): it parses
+```` ```ui ```` fences into 18 read-only catalog parts rendered via
+`view::outline`, and `toggle`, `button`, and `field` (`view.rs:254-273`) have
+no callbacks, state, IDs, or submission events. `session-view::genui` renders
+```` ```ui ```` outlines read-only inside assistant replies.
+
+Per the plan fallback, Workbench implements one fixed Rune task editor
+(`workbench/src/plan_view.rs` and `plan_panel` in `workbench/src/main.rs`)
+backed by a strict versioned ```` ```workbench-plan ```` JSON fence:
+
+- `version` must equal `1` (unsupported versions render as bounded plain text
+  with no controls).
+- Size capped at `16 KiB`, `1..=50` tasks, unique ASCII IDs (`<= 64` chars),
+  sanitized titles/details (`<= 240` chars), allowlisted `allowed_actions`
+  (`"reorder"`, `"submit"`), and `session_id` must match the active session.
+- Unsent reorder edits stay local in memory. Submitting sends a normal user
+  prompt (`Reviewed plan (view_id=…, revision=…):\n1. [id] Title`), rejecting
+  stale revisions and duplicate submissions while in flight or submitted. Any
+  follow-up tool call flows through OpenCode's ordinary permission prompt.
+- On reopen/refresh, `Plans::reconcile` scans user messages for a valid
+  permutation submission matching `(view_id, revision)`, restores the reviewed
+  order, and locks the editor as `Submitted`.
+
+Run the isolated M6 harness from the repository root:
+
+```sh
+python3 dev/m6-protocol-test.py /tmp/m0-cli/node_modules/.bin/opencode2
+```
+
 ## Evidence
 
 Run the opt-in check from the repository root with the pinned CLI.
