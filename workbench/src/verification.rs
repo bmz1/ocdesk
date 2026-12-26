@@ -70,9 +70,9 @@ fn live_history() {
     for frame in 0..10 {
         rt.frame(frame as f64 / 60.);
     }
-    rt.pointer_down(275., 5.);
-    rt.pointer_move(1020., 700.);
-    rt.pointer_up(1020., 700.);
+    rt.pointer_down(275., 60.);
+    rt.pointer_move(1020., 600.);
+    rt.pointer_up(1020., 600.);
     assert!(rt.selected_text().is_some_and(|s| s.contains("tool:bash")));
 }
 
