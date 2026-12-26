@@ -1,4 +1,4 @@
-# Rune Workbench · M1 passed
+# Rune Workbench · M2 passed
 
 Base ocdesk `7508c9472703dd4a87f6f24ff53c5a75642ed629`. The GPUI app and
 pre-existing working tree changes are untouched. The standalone workspace
@@ -12,35 +12,44 @@ links, host contract, screenshots and dependency reproduction.
   `cargo update -p ureq --precise 3.5.0` matched upstream and passed
   `cargo check` in isolation. Keep the lockfile when rebuilding.
 
+## M2 · Send, stream, cancel and recover
+
+Base `c73e9f3`. Pins unchanged. [Launch and protocol](protocol.md).
+Run `WORKBENCH_SERVER=discover cargo run --locked` in workbench with
+an existing local server. Unset keeps the M0 fixture. Drafts are in memory.
+
+- From workbench, `cargo fmt --all -- --check`, `cargo check --locked`,
+  `cargo clippy --workspace --all-targets --locked -- -D warnings` and
+  `cargo test --workspace --locked` passed. 10 deterministic tests passed,
+  3 opt-in tests run separately. Coverage includes a delta during snapshot,
+  gap recovery, 100 deltas below a scrolled viewport, project/session
+  drafts, late replies and an intentionally lost POST response. The last
+  case queried history and inbox before an explicit retry with the same ID.
+- From the root, `python3 dev/m3-protocol-test.py /tmp/m0-cli/node_modules/.bin/opencode2 --workbench --stream`
+  passed. Real authenticated 2.2.6 server, deterministic model, Rune
+  headless input. Created a session, verified IME preedit, Shift+Enter
+  newline and Enter submission, observed partial text and interrupted it.
+  REST matched 3 ordered messages after stopping and 4 in the other session.
+  A relay closed the SSE socket mid-answer. After reconnect, 6 message IDs
+  in order and 251 answer bytes matched REST, with exactly two user turns.
+  A fresh test process matched again. Two actual GUI binary launches found
+  the second prompt and answer in their element trees on the same server.
+- Root fmt, check, strict Clippy, ShellCheck and desktop features passed
+  using the commands below. Root tests passed 206 with one ignored feed test.
+- No open M2 blocker. A gapped step can pause until authoritative text
+  arrives. Native OS keyboard and IME behavior and LiteLLM were not tested.
+  The existing debug linker warning remains.
+- Next action for M3 is to obtain approved LiteLLM aliases and a dedicated
+  development identity before verifying gateway routing.
+
 ## M1 · Read a live session
 
-Base `7c3417e`. Same pins as M0, with direct ureq 3.5.0 and base64
-0.23.1 already present in the lockfile. [Protocol and launch guide](protocol.md).
-From `workbench/` use `WORKBENCH_SERVER=http://127.0.0.1:4096 cargo run --locked`
-with the actual port. Discovery is opt-in. Unset means local M0 fixture.
-
-- Workbench passed `cargo fmt --all -- --check`, `cargo check --locked`,
-  `cargo clippy --workspace --all-targets --locked -- -D warnings`,
-  `cargo build --locked` and `cargo test --workspace --locked` (5 passed,
-  1 opt-in test run separately). Same debug linker warning as M0.
-- Real server, deterministic model, headless Rune. From the root,
-  `python3 dev/m3-protocol-test.py /tmp/m0-cli/node_modules/.bin/opencode2 --workbench`
-  passed against 2.2.6. A server-created session opened automatically.
-  All four message IDs matched in order, as did shell tool ID and exact
-  output. Drag selection found the server prompt in the rendered view.
-- Synthetic loopback tests. Alpha and Beta shared a title across pages.
-  Beta remained visible after delayed Alpha arrived. Returning to Alpha
-  via an empty project ignored the old Alpha 401. Retry, incompatible
-  version, unauthorized, offline, empty projects and URL rejection passed.
-- Root fmt, check, strict Clippy, ShellCheck and desktop feature commands
-  below passed. `cargo test --workspace --locked` passed 206, one ignored.
-- No M1 blocker. Both explicit and discovery reads passed. Discovery used
-  a temporary registration for the real server with no password in the
-  client environment. Isolating XDG_STATE_HOME only in the test binary
-  resolved a mise trust error. Native live mouse input was not tested.
-  No gateway verification. In-flight obsolete reads may finish.
-- Next action for M2 is to trace prompt admission and SSE reconciliation
-  at the same pins before implementing send, stream and cancellation.
+Base `7c3417e`. Explicit and discovery reads passed against 2.2.6.
+A temporary registration with no client password in the environment
+tested discovery. All four IDs, the tool ID and output matched. Synthetic
+Alpha and Beta sessions with identical titles rejected late responses.
+The M2 harness reruns these checks. Direct ureq 3.5.0 and base64 0.23.1
+were already locked.
 
 ## M0 reproduction
 

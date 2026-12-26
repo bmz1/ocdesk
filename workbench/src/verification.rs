@@ -81,6 +81,9 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 
 fn request(listener: &TcpListener, path: &str) -> TcpStream {
+    receive(listener, "GET", path)
+}
+fn receive(listener: &TcpListener, method: &str, path: &str) -> TcpStream {
     listener.set_nonblocking(true).unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let stream = loop {
@@ -103,7 +106,7 @@ fn request(listener: &TcpListener, path: &str) -> TcpStream {
     let mut line = String::new();
     input.read_line(&mut line).unwrap();
     assert!(
-        line.starts_with(&format!("GET {path} ")),
+        line.starts_with(&format!("{method} {path} ")),
         "unexpected route"
     );
     loop {
@@ -119,6 +122,20 @@ fn reply(mut stream: TcpStream, status: u16, body: serde_json::Value) {
     write!(stream,"HTTP/1.1 {status} Response\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
 }
 
+fn snapshot_tail(listener: &TcpListener, id: &str) {
+    reply(
+        request(listener, "/api/session/active"),
+        200,
+        json!({"data":{}}),
+    );
+    for kind in ["permission", "inbox"] {
+        reply(
+            request(listener, &format!("/api/session/{id}/{kind}")),
+            200,
+            json!({"data":[]}),
+        );
+    }
+}
 #[test]
 fn delayed_project_and_same_session_reselection() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -154,9 +171,11 @@ fn delayed_project_and_same_session_reselection() {
     host.select(Some(("b", None)));
     let history = |id: &str| json!({"data":[{"id":id,"type":"user","text":"fixture"}]});
     reply(request(&listener, b), 200, history("msg_b"));
+    snapshot_tail(&listener, "ses_b");
     step(&mut host, &rx);
     assert_eq!(host.active_session_id(), Some("ses_b"));
     reply(delayed, 200, history("msg_old"));
+    snapshot_tail(&listener, "ses_a");
     rx.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(!host.live.as_mut().unwrap().poll(&mut host.talk));
     assert_eq!(host.talk.as_ref().unwrap().messages[0].id(), "msg_b");
@@ -168,6 +187,7 @@ fn delayed_project_and_same_session_reselection() {
     assert!(host.talk.is_none());
     host.select(Some(("a", None)));
     reply(request(&listener, a), 200, history("msg_new"));
+    snapshot_tail(&listener, "ses_a");
     step(&mut host, &rx);
     reply(old, 401, json!({}));
     rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -225,3 +245,5 @@ fn reject_non_loopback_and_embedded_credentials() {
         ));
     }
 }
+
+mod streaming;

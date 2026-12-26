@@ -135,6 +135,9 @@ def main():
                             [test_binary, "live_history", "--ignored", "--nocapture"],
                             cwd=ROOT / "workbench", check=True, timeout=300, env=client,
                         )
+                    if "--stream" in sys.argv[2:]:
+                        from workbench_stream import exercise
+                        exercise(test_binary, ROOT / "workbench", base, env["OPENCODE_SERVER_PASSWORD"], work)
                 if decision == "always":
                     diffs = request(f"/api/session/{sid}/diff?context=3")["data"]
                     assert any(f["file"].endswith("mock_note.txt") and f["additions"] == 2 and "+line one" in f["patch"] for f in diffs), diffs
