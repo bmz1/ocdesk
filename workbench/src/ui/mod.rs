@@ -1,14 +1,19 @@
+mod model_picker;
 mod permission;
 mod plan;
+mod settings;
 mod sidebar;
 mod tools;
 
+pub use model_picker::model_picker_chip;
+pub use settings::settings_modal;
 pub use sidebar::{fixture_sidebar, sidebar};
 
 use crate::{Workbench, sessions::Sessions, turn};
 use rune::{Color, El, TextStyle, Tx, col, el, row, spacer, text};
 use session_view::palette::Pal;
 
+pub const TITLEBAR_H: f32 = 44.0;
 const DOCK_SIDE: f32 = 12.0;
 
 pub(super) const BODY_SM: TextStyle = TextStyle::new(12.5, 440.0).lh(18.0);
@@ -119,10 +124,11 @@ pub fn top_header(live: Option<&Sessions>, p: &Pal) -> El {
     let header = row()
         .key("workspace-header")
         .w_full()
-        .h(44.0)
+        .h(TITLEBAR_H)
         .px(18.0)
         .gap(10.0)
         .center_y()
+        .window_drag()
         .fill(p.bg_base)
         .border_sides([0.0, 0.0, 1.0, 0.0], p.border_muted);
     let Some(live) = live else {
@@ -141,8 +147,7 @@ pub fn top_header(live: Option<&Sessions>, p: &Pal) -> El {
         .sessions
         .iter()
         .find(|s| s.id == live.session())
-        .map(|s| s.title.clone())
-        .unwrap_or_else(|| "Rune Workbench".into());
+        .map(|s| s.title.clone());
     let project_title = live
         .index
         .projects
@@ -150,14 +155,14 @@ pub fn top_header(live: Option<&Sessions>, p: &Pal) -> El {
         .find(|pr| pr.id == live.project())
         .map(|pr| pr.title.clone());
     header
-        .child(
-            text(session_title)
+        .children(session_title.map(|title| {
+            text(title)
                 .font(HEADER_TITLE)
                 .color(p.text)
                 .truncate()
                 .shrink()
-                .min_w(0.0),
-        )
+                .min_w(0.0)
+        }))
         .children(project_title.map(|name| pill(name, p.muted, p.layer1, p.border_muted)))
         .child(spacer())
         .child(
@@ -299,4 +304,26 @@ pub fn bottom_lane(s: &Workbench, live: &Sessions, p: &Pal) -> El {
         .center()
         .child(col().w_full().px(DOCK_SIDE).pb(6.0).center().child(stack))
         .child(session_view::composer::dock(s, p))
+        .children(live.show_models.then(|| {
+            col()
+                .key("model-popover-layer")
+                .w_full()
+                .h(0.0)
+                .px(DOCK_SIDE)
+                .center()
+                .child(
+                    col()
+                        .w_full()
+                        .max_w(session_view::style::dock_w())
+                        .h(0.0)
+                        .children(live.turn().map(|t| {
+                            model_picker::model_popover(t, p).pin(
+                                Some(38.0),
+                                None,
+                                None,
+                                Some(56.0),
+                            )
+                        })),
+                )
+        }))
 }

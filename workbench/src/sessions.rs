@@ -53,6 +53,7 @@ pub struct Sessions {
     pub version: String,
     pub index: Index,
     ticket: Ticket,
+    directory: String,
     pub status: &'static str,
 }
 
@@ -113,6 +114,7 @@ impl Sessions {
                 project: String::new(),
                 session: String::new(),
             },
+            directory: String::new(),
             status: "Connecting…",
         }
     }
@@ -121,6 +123,15 @@ impl Sessions {
     }
     pub fn session(&self) -> &str {
         &self.ticket.session
+    }
+    pub fn directory(&self) -> &str {
+        &self.directory
+    }
+    pub fn server(&self) -> Option<Arc<Server>> {
+        self.server.clone()
+    }
+    pub fn wake(&self) -> rune::Waker {
+        self.wake.clone()
     }
 
     fn invalidate(&mut self) {
@@ -162,6 +173,7 @@ impl Sessions {
         self.creating = false;
         self.server = None;
         self.version.clear();
+        self.directory.clear();
         self.index.projects.clear();
         self.index.sessions.clear();
         self.start("Connecting…", move || {
@@ -171,18 +183,51 @@ impl Sessions {
     }
 
     pub fn choose(&mut self, project: &str, session: Option<&str>) {
+        self.choose_in(project, None, session);
+    }
+
+    pub fn choose_directory(&mut self, project: &str, directory: &str) {
+        self.choose_in(project, Some(directory), None);
+    }
+
+    fn choose_in(&mut self, project: &str, directory: Option<&str>, session: Option<&str>) {
         self.projection = Projection::default();
         if self.server.is_none() {
             return;
         }
-
         self.show_models = false;
         self.expanded_tools.clear();
+        let project_changed = self.ticket.project != project;
         self.ticket.project = project.into();
-        let mut matches = self.index.sessions.iter().filter(|s| s.project == project);
+        let default_dir = self
+            .index
+            .projects
+            .iter()
+            .find(|p| p.id == project)
+            .map(|p| p.directory.clone())
+            .unwrap_or_default();
+        if let Some(dir) = directory {
+            self.directory = dir.into();
+        } else if project_changed || self.directory.is_empty() {
+            let session_dir = session.and_then(|id| {
+                self.index
+                    .sessions
+                    .iter()
+                    .find(|s| s.project == project && s.id == id && !s.directory.is_empty())
+                    .map(|s| s.directory.clone())
+            });
+            self.directory = session_dir.unwrap_or(default_dir);
+        }
+        let target_dir = self.directory.clone();
+        let matches = self.index.sessions.iter().filter(|s| {
+            s.project == project
+                && (target_dir.is_empty()
+                    || s.directory.is_empty()
+                    || crate::connection::same_dir(&s.directory, &target_dir))
+        });
         let selected = session
             .and_then(|id| matches.clone().find(|s| s.id == id))
-            .or_else(|| matches.next());
+            .or_else(|| matches.clone().next());
         let Some(entry) = selected else {
             self.invalidate();
             self.ticket.session.clear();
@@ -190,6 +235,9 @@ impl Sessions {
             return;
         };
         self.ticket.session = entry.id.clone();
+        if !entry.directory.is_empty() {
+            self.directory = entry.directory.clone();
+        }
         self.refresh();
     }
 
@@ -259,6 +307,7 @@ impl Sessions {
                     self.turns.clear();
                     self.ticket.session.clear();
                     self.ticket.project.clear();
+                    self.directory.clear();
                 }
                 self.version = version;
                 self.server = Some(server.clone());
@@ -281,6 +330,7 @@ impl Sessions {
                 } else {
                     self.ticket.project.clear();
                     self.ticket.session.clear();
+                    self.directory.clear();
                     self.status = "No projects"
                 }
             }
@@ -382,7 +432,11 @@ impl Sessions {
         let Some(p) = self.index.projects.iter().find(|p| p.id == self.project()) else {
             return;
         };
-        let dir = p.directory.clone();
+        let dir = if !self.directory.is_empty() {
+            self.directory.clone()
+        } else {
+            p.directory.clone()
+        };
         if dir.is_empty() {
             self.status = "Project has no directory";
             return;
@@ -479,13 +533,22 @@ impl Sessions {
         self.ticket.session = session.into();
     }
 
+    #[cfg(test)]
+    pub fn set_fixture_directory(&mut self, directory: &str) {
+        self.directory = directory.into();
+    }
+
     pub fn filtered_sessions<'a>(&'a self, query: &str) -> Vec<&'a crate::connection::Entry> {
         let q = query.trim().to_ascii_lowercase();
+        let target_dir = &self.directory;
         self.index
             .sessions
             .iter()
             .filter(|s| {
                 s.project == self.project()
+                    && (target_dir.is_empty()
+                        || s.directory.is_empty()
+                        || crate::connection::same_dir(&s.directory, target_dir))
                     && (q.is_empty()
                         || s.title.to_ascii_lowercase().contains(&q)
                         || s.id.to_ascii_lowercase().contains(&q))
@@ -536,11 +599,17 @@ impl Sessions {
                     Ok(entry) => {
                         let id = entry.id.clone();
                         let project = entry.project.clone();
+                        let dir = entry.directory.clone();
                         self.index.sessions.retain(|s| s.id != id);
                         self.index.sessions.insert(0, entry);
                         if ticket == self.ticket && project == self.ticket.project {
                             *talk = None;
-                            self.choose(&project, Some(&id));
+                            let target_dir = if dir.is_empty() {
+                                None
+                            } else {
+                                Some(dir.as_str())
+                            };
+                            self.choose_in(&project, target_dir, Some(&id));
                         }
                     }
                     Err(_) => self.status = "Create failed · Refresh before retry",
