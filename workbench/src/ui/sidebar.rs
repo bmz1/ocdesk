@@ -112,35 +112,48 @@ fn top_controls(live: &Sessions, search: &TextEdit, p: &Pal) -> El {
     let mut top = col().w_full().gap(8.0);
     if !live.project().is_empty() {
         let can_create = live.online && !live.creating;
-        top = top.child(
-            row()
-                .key("new-session")
-                .w_full()
-                .h(32.0)
-                .px(10.0)
-                .radius(8.0)
-                .fill(if can_create { p.layer2 } else { p.layer1 })
-                .border(0.5, p.border)
-                .hover(p.hover)
-                .center_y()
-                .gap(8.0)
-                .on_press(|s: &mut Workbench, _: &mut Tx| {
-                    if let Some(live) = &mut s.live {
-                        live.create();
-                    }
-                })
-                .child(
-                    text(if live.creating {
-                        "Creating session…"
-                    } else {
-                        "+ New session"
+        top = top
+            .child(
+                row()
+                    .key("new-session")
+                    .w_full()
+                    .h(32.0)
+                    .px(10.0)
+                    .radius(8.0)
+                    .fill(if can_create { p.layer2 } else { p.layer1 })
+                    .border(0.5, p.border)
+                    .hover(p.hover)
+                    .center_y()
+                    .gap(8.0)
+                    .on_press(|s: &mut Workbench, _: &mut Tx| {
+                        if let Some(live) = &mut s.live {
+                            live.create();
+                        }
                     })
-                    .font(BODY_SM_MED)
-                    .color(if can_create { p.text } else { p.faint }),
-                )
-                .child(spacer())
-                .child(kbd("⌘N", p)),
-        );
+                    .child(
+                        text(if live.creating {
+                            "Creating session…"
+                        } else {
+                            "+ New session"
+                        })
+                        .font(BODY_SM_MED)
+                        .color(if can_create { p.text } else { p.faint }),
+                    )
+                    .child(spacer())
+                    .child(kbd("⌘N", p)),
+            )
+            .child(
+                row()
+                    .key("open-automations")
+                    .w_full()
+                    .h(28.0)
+                    .px(10.0)
+                    .radius(7.0)
+                    .center_y()
+                    .hover(p.hover)
+                    .on_press(|s: &mut Workbench, _: &mut Tx| s.open_automations())
+                    .child(text("Automations").font(BODY_SM).color(p.muted)),
+            );
     }
     if live.search_open || !search.text.is_empty() {
         top.child(
@@ -275,7 +288,15 @@ fn nav_list(live: &Sessions, search: &TextEdit, p: &Pal) -> El {
         .pb(3.0)
         .gap(6.0)
         .center_y()
-        .child(text("RECENTS").font(SECTION).color(p.faint))
+        .child(
+            text(if live.show_archived {
+                "ARCHIVED"
+            } else {
+                "RECENTS"
+            })
+            .font(SECTION)
+            .color(p.faint),
+        )
         .child(spacer());
     if !active_dir.is_empty() {
         recents_header = recents_header.child(
@@ -287,6 +308,23 @@ fn nav_list(live: &Sessions, search: &TextEdit, p: &Pal) -> El {
                 .min_w(0.0),
         );
     }
+    recents_header = recents_header.child(
+        subtle_chip_btn(
+            "toggle-archived",
+            if live.show_archived {
+                "Active".into()
+            } else {
+                "Archived".into()
+            },
+            live.show_archived,
+            p,
+        )
+        .on_press(|s: &mut Workbench, _: &mut Tx| {
+            if let Some(live) = &mut s.live {
+                live.toggle_archived();
+            }
+        }),
+    );
     let mut recents_group = col().w_full().gap(2.0).child(recents_header);
     let matches = live.filtered_sessions(&search.text);
     if matches.is_empty() && !search.text.trim().is_empty() {
@@ -297,7 +335,36 @@ fn nav_list(live: &Sessions, search: &TextEdit, p: &Pal) -> El {
                 .px(9.0),
         );
     }
-    for session in matches {
+    let (running, idle): (Vec<_>, Vec<_>) = matches
+        .into_iter()
+        .partition(|s| live.is_session_running(&s.id));
+    if !running.is_empty() {
+        recents_group = recents_group.child(
+            text("RUNNING")
+                .font(SECTION)
+                .color(p.warning)
+                .px(9.0)
+                .pt(4.0),
+        );
+        for session in running {
+            let id = session.id.clone();
+            let project = session.project.clone();
+            let active = live.session() == id;
+            recents_group = recents_group.child(
+                nav_row(format!("session-{id}"), session.title.clone(), active, p)
+                    .child(spacer())
+                    .child(dot(p.warning, 5.0))
+                    .on_press(move |s: &mut Workbench, _: &mut Tx| {
+                        s.select(Some((&project, Some(&id))))
+                    }),
+            );
+        }
+        if !idle.is_empty() {
+            recents_group =
+                recents_group.child(text("IDLE").font(SECTION).color(p.faint).px(9.0).pt(6.0));
+        }
+    }
+    for session in idle {
         let id = session.id.clone();
         let project = session.project.clone();
         let active = live.session() == id;

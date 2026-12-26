@@ -1,11 +1,17 @@
+mod automations;
+mod composer_popovers;
 mod model_picker;
 mod permission;
 mod plan;
+mod review;
 mod settings;
 mod sidebar;
 mod tools;
 
+pub use automations::automations_modal;
+pub use composer_popovers::{agent_picker_chip, attachment_chips};
 pub use model_picker::model_picker_chip;
+pub use review::review_panel;
 pub use settings::settings_modal;
 pub use sidebar::{fixture_sidebar, sidebar};
 
@@ -120,13 +126,13 @@ fn phase_dot_color(phase: &turn::Phase, p: &Pal) -> Color {
     }
 }
 
-pub fn top_header(live: Option<&Sessions>, p: &Pal) -> El {
+pub fn top_header(s: &Workbench, live: Option<&Sessions>, p: &Pal) -> El {
     let header = row()
         .key("workspace-header")
         .w_full()
         .h(TITLEBAR_H)
         .px(18.0)
-        .gap(10.0)
+        .gap(8.0)
         .center_y()
         .window_drag()
         .fill(p.bg_base)
@@ -146,6 +152,7 @@ pub fn top_header(live: Option<&Sessions>, p: &Pal) -> El {
         .index
         .sessions
         .iter()
+        .chain(live.archived_sessions.iter())
         .find(|s| s.id == live.session())
         .map(|s| s.title.clone());
     let project_title = live
@@ -154,6 +161,8 @@ pub fn top_header(live: Option<&Sessions>, p: &Pal) -> El {
         .iter()
         .find(|pr| pr.id == live.project())
         .map(|pr| pr.title.clone());
+    let has_dir = !live.directory().is_empty();
+    let has_session = !live.session().is_empty();
     header
         .children(session_title.map(|title| {
             text(title)
@@ -165,6 +174,37 @@ pub fn top_header(live: Option<&Sessions>, p: &Pal) -> El {
         }))
         .children(project_title.map(|name| pill(name, p.muted, p.layer1, p.border_muted)))
         .child(spacer())
+        .children(has_dir.then(|| {
+            subtle_chip_btn("open-dir", "Open".into(), false, p).on_press(
+                |s: &mut Workbench, tx: &mut Tx| {
+                    if let Some(live) = &s.live {
+                        let _ = tx.open_path(live.directory());
+                    }
+                },
+            )
+        }))
+        .children(has_session.then(|| {
+            subtle_chip_btn("fork-session", "Fork".into(), false, p).on_press(
+                |s: &mut Workbench, _: &mut Tx| {
+                    if let Some(live) = &mut s.live {
+                        live.fork();
+                    }
+                },
+            )
+        }))
+        .children(has_session.then(|| {
+            subtle_chip_btn("compact-session", "Compact".into(), false, p).on_press(
+                |s: &mut Workbench, _: &mut Tx| {
+                    if let Some(live) = &mut s.live {
+                        live.compact();
+                    }
+                },
+            )
+        }))
+        .child(
+            subtle_chip_btn("review-toggle", "Review".into(), s.review.open, p)
+                .on_press(|s: &mut Workbench, _: &mut Tx| s.toggle_review()),
+        )
         .child(
             row()
                 .gap(6.0)
@@ -261,6 +301,12 @@ pub fn bottom_lane(s: &Workbench, live: &Sessions, p: &Pal) -> El {
 
     // Align cards and status bar to the exact width of `session_view::composer::dock`.
     let inner_w = session_view::style::dock_w() - 2.0 * DOCK_SIDE;
+    let slash_popup = crate::composer_extras::active_slash_query(s.drafts.text())
+        .and_then(|q| composer_popovers::slash_popover(s, q, p));
+    let mention_popup = slash_popup
+        .is_none()
+        .then(|| composer_popovers::mention_popover(s, p))
+        .flatten();
     let stack = col()
         .w_full()
         .max_w(inner_w)
@@ -287,6 +333,8 @@ pub fn bottom_lane(s: &Workbench, live: &Sessions, p: &Pal) -> El {
                 .then(|| turn.map(|t| tools::tools_panel(live, t, p)))
                 .flatten(),
         )
+        .children(slash_popup)
+        .children(mention_popup)
         .children(hint.map(|msg| {
             row()
                 .w_full()
@@ -304,9 +352,10 @@ pub fn bottom_lane(s: &Workbench, live: &Sessions, p: &Pal) -> El {
         .center()
         .child(col().w_full().px(DOCK_SIDE).pb(6.0).center().child(stack))
         .child(session_view::composer::dock(s, p))
-        .children(live.show_models.then(|| {
+        .children((live.show_models || s.extras.show_agents).then(|| {
+            let show_models = live.show_models;
             col()
-                .key("model-popover-layer")
+                .key("composer-popover-layer")
                 .w_full()
                 .h(0.0)
                 .px(DOCK_SIDE)
@@ -316,14 +365,23 @@ pub fn bottom_lane(s: &Workbench, live: &Sessions, p: &Pal) -> El {
                         .w_full()
                         .max_w(session_view::style::dock_w())
                         .h(0.0)
-                        .children(live.turn().map(|t| {
-                            model_picker::model_popover(t, p).pin(
-                                Some(38.0),
+                        .children(if show_models {
+                            live.turn().map(|t| {
+                                model_picker::model_popover(t, p).pin(
+                                    Some(38.0),
+                                    None,
+                                    None,
+                                    Some(56.0),
+                                )
+                            })
+                        } else {
+                            Some(composer_popovers::agent_popover(s, live, p).pin(
+                                Some(120.0),
                                 None,
                                 None,
                                 Some(56.0),
-                            )
-                        })),
+                            ))
+                        }),
                 )
         }))
 }

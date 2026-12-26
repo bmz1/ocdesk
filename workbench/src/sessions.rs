@@ -36,6 +36,10 @@ pub struct Sessions {
     pub online: bool,
     pub address: Option<std::net::SocketAddr>,
     pub turns: HashMap<String, Turn>,
+    pub active_sessions: std::collections::HashSet<String>,
+    pub active_agents: HashMap<String, String>,
+    pub show_archived: bool,
+    pub archived_sessions: Vec<crate::connection::Entry>,
     projection: Projection,
     writes: mpsc::Sender<(Ticket, Receipt)>,
     receipts: mpsc::Receiver<(Ticket, Receipt)>,
@@ -90,6 +94,10 @@ impl Sessions {
             online: false,
             address: None,
             turns: HashMap::new(),
+            active_sessions: std::collections::HashSet::new(),
+            active_agents: HashMap::new(),
+            show_archived: false,
+            archived_sessions: Vec::new(),
             projection: Projection::default(),
             writes,
             receipts,
@@ -174,6 +182,9 @@ impl Sessions {
         self.server = None;
         self.version.clear();
         self.directory.clear();
+        self.active_sessions.clear();
+        self.active_agents.clear();
+        self.archived_sessions.clear();
         self.index.projects.clear();
         self.index.sessions.clear();
         self.start("Connecting…", move || {
@@ -335,6 +346,7 @@ impl Sessions {
                 }
             }
             Ok(Update::Loaded(t)) => {
+                self.active_sessions = t.active_sessions.clone();
                 self.turns
                     .entry(self.ticket.session.clone())
                     .or_default()
@@ -381,6 +393,19 @@ impl Sessions {
                     return false;
                 }
                 let kind = event.kind.as_str();
+                if let Some(sid) = event.data["sessionID"].as_str() {
+                    match kind {
+                        "session.execution.started" => {
+                            self.active_sessions.insert(sid.to_owned());
+                        }
+                        "session.execution.succeeded"
+                        | "session.execution.interrupted"
+                        | "session.execution.failed" => {
+                            self.active_sessions.remove(sid);
+                        }
+                        _ => {}
+                    }
+                }
                 if kind == "session.renamed"
                     && let Some(title) = event.data["title"].as_str()
                     && let Some(entry) = self
@@ -495,10 +520,20 @@ impl Sessions {
     }
 
     pub fn send(&mut self, text: String) -> bool {
+        self.send_rich(text, None, Vec::new(), Vec::new())
+    }
+
+    pub fn send_rich(
+        &mut self,
+        text: String,
+        command: Option<String>,
+        files: Vec<serde_json::Value>,
+        skills: Vec<serde_json::Value>,
+    ) -> bool {
         if !self.online
             || self.session().is_empty()
             || self.projection.loading
-            || text.trim().is_empty()
+            || (text.trim().is_empty() && files.is_empty() && command.is_none())
         {
             return false;
         }
@@ -507,11 +542,51 @@ impl Sessions {
             return false;
         }
         turn.model_error = None;
+        if let Some(cmd) = command {
+            turn.phase = Phase::Sending;
+            self.write(move |s, sid| Receipt::Command(s.run_command(sid, &cmd, &text, files)));
+            return true;
+        }
         let id = opencode_kit::client::message_id();
         turn.pending = Some((id.clone(), text.clone()));
         turn.phase = Phase::Sending;
-        self.write(move |s, sid| Receipt::Prompt(id.clone(), s.prompt(sid, &id, &text)));
+        self.write(move |s, sid| {
+            Receipt::Prompt(id.clone(), s.prompt_rich(sid, &id, &text, files, skills))
+        });
         true
+    }
+
+    pub fn select_agent(&mut self, agent: String) {
+        if !self.online || self.session().is_empty() {
+            return;
+        }
+        let wanted = agent.clone();
+        self.write(move |s, sid| Receipt::Agent(wanted.clone(), s.switch_agent(sid, &wanted)));
+    }
+
+    pub fn fork(&mut self) {
+        if !self.online || self.session().is_empty() {
+            return;
+        }
+        self.write(|s, sid| Receipt::Fork(s.fork(sid)));
+    }
+
+    pub fn compact(&mut self) {
+        if !self.online || self.session().is_empty() {
+            return;
+        }
+        self.write(|s, sid| Receipt::Compact(s.compact(sid)));
+    }
+
+    pub fn toggle_archived(&mut self) {
+        self.show_archived = !self.show_archived;
+        if self.show_archived && self.server.is_some() {
+            self.write(|s, _| Receipt::ArchivedList(s.list_archived_sessions()));
+        }
+    }
+
+    pub fn is_session_running(&self, id: &str) -> bool {
+        self.active_sessions.contains(id) || self.turns.get(id).is_some_and(|t| t.phase.busy())
     }
     pub fn retry_prompt(&mut self) {
         if !self.online || self.projection.loading {
@@ -541,8 +616,12 @@ impl Sessions {
     pub fn filtered_sessions<'a>(&'a self, query: &str) -> Vec<&'a crate::connection::Entry> {
         let q = query.trim().to_ascii_lowercase();
         let target_dir = &self.directory;
-        self.index
-            .sessions
+        let source = if self.show_archived {
+            &self.archived_sessions
+        } else {
+            &self.index.sessions
+        };
+        source
             .iter()
             .filter(|s| {
                 s.project == self.project()
@@ -630,6 +709,53 @@ impl Sessions {
                     if selected {
                         self.refresh()
                     }
+                }
+            }
+            Receipt::Command(result) => {
+                if result.is_ok() {
+                    if turn.phase == Phase::Sending {
+                        turn.phase = Phase::Running;
+                    }
+                } else {
+                    turn.model_error = result.err().map(|e| e.label());
+                    turn.phase = Phase::Idle;
+                }
+                if selected {
+                    self.refresh()
+                }
+            }
+            Receipt::Agent(agent, result) => {
+                if result.is_ok() {
+                    self.active_agents.insert(ticket.session, agent);
+                } else {
+                    turn.model_error = result.err().map(|e| e.label());
+                }
+            }
+            Receipt::Fork(result) => match result {
+                Ok(entry) => {
+                    let id = entry.id.clone();
+                    let project = entry.project.clone();
+                    let dir = entry.directory.clone();
+                    self.index.sessions.retain(|s| s.id != id);
+                    self.index.sessions.insert(0, entry);
+                    if ticket.project == self.ticket.project {
+                        *talk = None;
+                        let target_dir = (!dir.is_empty()).then_some(dir.as_str());
+                        self.choose_in(&project, target_dir, Some(&id));
+                    }
+                }
+                Err(_) => self.status = "Fork failed",
+            },
+            Receipt::Compact(result) => {
+                if result.is_err() {
+                    turn.model_error = Some("Compaction failed");
+                } else if selected {
+                    self.refresh()
+                }
+            }
+            Receipt::ArchivedList(result) => {
+                if let Ok(list) = result {
+                    self.archived_sessions = list;
                 }
             }
             Receipt::Stop(result) => {

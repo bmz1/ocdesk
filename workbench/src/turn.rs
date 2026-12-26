@@ -131,7 +131,12 @@ impl Turn {
 pub enum Receipt {
     Model(Result<(), Failure>),
     Prompt(String, Result<(), Failure>),
+    Command(Result<(), Failure>),
+    Agent(String, Result<(), Failure>),
     Stop(Result<bool, Failure>),
     Create(Result<Entry, Failure>),
+    Fork(Result<Entry, Failure>),
+    Compact(Result<(), Failure>),
+    ArchivedList(Result<Vec<Entry>, Failure>),
     Permission(String, Result<(), Failure>),
 }
