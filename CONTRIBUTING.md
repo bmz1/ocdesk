@@ -1,44 +1,38 @@
-# Contributing to ocdesk
+# Contributing to Rune Workbench
 
 Thanks for your interest! Bug reports, fixes and small focused features are
 all welcome.
 
-## Before you start
-
-- For anything bigger than a bug fix, open an issue first so we can agree on
-  the approach. ocdesk is deliberately a *pure client*: agent logic, tools,
-  providers and permissions belong in opencode, not here.
-- ocdesk targets one pinned opencode version (see *Pinned versions* in the
-  [README](README.md)). Protocol changes need updated fixtures and
-  [docs/protocol-notes.md](docs/protocol-notes.md).
-
 ## Setup
 
-Install the Rust toolchain from `rust-toolchain.toml` (rustup does this
-automatically), the Linux build dependencies listed in the README, and
-`@opencode/cli` at the pinned version. You don't need an API key:
-`dev/mock_llm.py` is a deterministic offline model, and `OCDESK_DEMO=<turns>`
-runs the UI with no opencode at all. See *Developing* in the README.
+Install the Rust toolchain from `workbench/rust-toolchain.toml` and
+`@opencode/cli@2.2.6` for the protocol harnesses. No provider API key is
+needed: `dev/mock_llm.py` and `dev/workbench_mcp.py` run deterministically
+against a temporary OpenCode server.
 
 ## Checks
 
-CI runs all of these; please run them before opening a PR:
+Run these before opening a PR:
 
 ```sh
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
-shellcheck packaging/linux/*.sh packaging/macos/*.sh dev/*.sh
-python3 dev/m3-protocol-test.py "$(command -v opencode2)"   # needs opencode 2.x
+cd workbench
+cargo fmt --all -- --check
+cargo check --locked
+cargo test --workspace --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+
+# From the repo root (needs pinned opencode 2.2.6)
+python3 dev/m3-protocol-test.py /path/to/opencode2 --workbench --stream
+python3 dev/m4-protocol-test.py /path/to/opencode2
+python3 dev/m6-protocol-test.py /path/to/opencode2
 ```
 
 ## Pull requests
 
-- Keep PRs focused; one change per PR.
-- Add or update unit tests for store/protocol changes. Prefer replaying real
-  captured events (`tests/fixtures/`) over hand-written ones.
-- For UI changes, include a screenshot or short recording.
-- Update the README when you change behavior, shortcuts or env vars.
+- Keep PRs focused and modules small.
+- Keep `workbench/Cargo.lock` locked (especially `ureq =3.5.0`).
+- For UI changes, include screenshots.
+- Never commit credentials, real gateway hosts, or raw `/api/model` logs.
 
 By contributing you agree that your contributions are licensed under the
 [MIT License](LICENSE).
