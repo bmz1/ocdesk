@@ -1,10 +1,10 @@
-# Rune Workbench · M3 fixtures passed (live gateway pending)
+# Rune Workbench · M4 automated checks passed (pilot & live gateway pending)
 
-Base ocdesk `7508c9472703dd4a87f6f24ff53c5a75642ed629`, M2 commit `9c62fb4`.
-Branch: `feat/rune-workbench-m3`; pre-existing deleted `docs/*` files,
-`docs/rune-workbench-plan.md`, and `mise.toml` were preserved untouched.
-Standalone workspace: `workbench/`. See [embedding evidence](embedding.md) and
-[protocol notes](protocol.md).
+Base ocdesk `7508c9472703dd4a87f6f24ff53c5a75642ed629`, M2 `9c62fb4`, M3 `bb5fd86`.
+Branch: `feat/rune-workbench-m4`; pre-existing deleted `docs/*` files,
+`docs/rune-workbench-plan.md`, and `mise.toml` preserved untouched.
+Standalone workspace: `workbench/`. See
+[embedding evidence](embedding.md) and [protocol notes](protocol.md).
 
 - OpenCode dev snapshot `749499592f03a9d566f94e3a5feadb7f13cef7a8`
 - Rune `https://github.com/anomalyco/rune` at `591bc516d500b169855c176a50eab40f38c11dec`
@@ -13,66 +13,77 @@ Standalone workspace: `workbench/`. See [embedding evidence](embedding.md) and
   `cargo update -p ureq --precise 3.5.0` matched upstream and passed
   `cargo check` in isolation. Keep the lockfile when rebuilding.
 
-## M3 · Validate the internal inference path
+## M4 · Tool interactions and daily use
 
-Status: **fixture checks passed; live LiteLLM gateway verification pending**.
-No approved company LiteLLM host, virtual key, alias list, or gateway log
-access is available in this environment, so no live gateway test was claimed.
+Status: **automated fixture and real OpenCode 2.2.6 MCP checks passed;
+internal-tester walkthrough, approved dev MCP, and live LiteLLM gateway
+verification pending**.
 
-- **Changes**: Native `SESSION MODEL` selector (`workbench/src/models.rs`,
-  `workbench/src/main.rs`, `workbench/src/connection.rs`,
-  `workbench/src/sessions.rs`, `workbench/src/turn.rs`) after evaluating
-  `opencode-pickers` (29 files, heavy host/UI coupling; see
-  [protocol notes](protocol.md)). Fail-closed `WORKBENCH_PROVIDER` filter;
-  no fallback to the first catalog entry or old model after a failed switch;
-  sanitized `model_error` from HTTP status and structured `error.type`
-  (`provider.auth`, `provider.no-route`, `provider.rate-limit`,
-  `provider.internal`), including `session.retry.scheduled` while staying
-  `Running` and clearing on `session.execution.succeeded` / `send` /
-  `retry_prompt` / `select_model`. Empty picker renders `"No accessible models"`.
-  Added sanitized [opencode-litellm.example.json](examples/opencode-litellm.example.json)
-  (verified `{env:...}` interpolation against OpenCode 2.2.6).
-- **Fixture & harness evidence** (real OpenCode 2.2.6 + `dev/mock_llm.py`):
+- **Changes**:
+  - [permissions.rs](../workbench/src/permissions.rs) + `connection.rs` +
+    `sessions.rs` + `turn.rs`: FIFO pending permission queue reusing
+    `opencode_kit::model::parse_permission`, exact action/resources/bounded
+    arguments display, `Allow once` (`"once"`) and `Deny` (`"reject"`) only,
+    duplicate-click guard (`Sending`), disconnect resets `Sending` → `Idle`
+    without inferring approval, `404` (`PermissionNotFoundError`) mapped to
+    `Failure::Stale` (drops dead request and shows stale notice), late receipt
+    after server removal ignored.
+  - [tools.rs](../workbench/src/tools.rs) + `connection.rs` + `main.rs`:
+    Extracts lightweight per-tool metadata during existing message pagination
+    (no transcript duplication) for a collapsible `Tools (N)` panel: tool name
+    plus nested Code Mode MCP tool names, status, elapsed time, one-line
+    summary, expandable output bounded to `4096` chars (ANSI/control stripped),
+    and non-`text` blocks shown safely as `[unsupported content: <type>] …`.
+  - [main.rs](../workbench/src/main.rs) + `sessions.rs`: `⌘N` new session,
+    `⌘K` session search (filters title/ID within selected project), `⌘M` model
+    menu, `⌘L` focus composer, `Escape` closes diagram/model menu/search
+    (ignored during IME composition).
+  - Harness: [workbench_mcp.py](../dev/workbench_mcp.py) (`lookup_note` and
+    `confirm_action` returning text + `resource_link`),
+    [m4-protocol-test.py](../dev/m4-protocol-test.py), `WORKBENCH_M4_MCP=1`
+    gate in `dev/mock_llm.py`, and
+    [verification/m4.rs](../workbench/src/verification/m4.rs).
+- **Evidence**:
   - From `workbench/`: `cargo fmt --all -- --check`, `cargo check --locked`,
     `cargo clippy --workspace --all-targets --locked -- -D warnings`, and
-    `cargo test --workspace --locked` passed (`14 passed; 0 failed; 4 ignored`).
-    Unit/loopback coverage includes revoked alias non-fallback, sanitized
-    `401`/`403`/`429`/`503` and `provider.no-route`, `session.retry.scheduled`,
-    and rejected model switch blocking submission on the old model.
-  - From root: `python3 dev/m3-protocol-test.py /tmp/m0-cli/node_modules/.bin/opencode2 --workbench --stream`
-    passed (fixture only): `fixture-chat` persisted across session switches
-    and 2 headless GUI launches, tool call (`tool:edit`) ran on `fixture-chat`,
-    `mock.log` correlated `x-litellm-call-id` (`request_id=fixture-N`),
-    `live_inference_errors` verified `401`/`403` (`Phase::Failed`) and
-    `429`/`503` (`session.retry.scheduled`, `Phase::Running`, stopped cleanly)
-    without leaking `private-` diagnostics, and `fixture-denied` failed both in
-    OpenCode (`provider.no-route` after a `204` switch) and directly at the mock
-    endpoint (`403`).
-  - From root: `cargo fmt --all -- --check`,
-    `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`
-    (`206 passed; 0 failed; 1 ignored` release-feed test),
-    `python3 -m py_compile dev/m3-protocol-test.py dev/mock_llm.py dev/workbench_stream.py`,
-    and `python3 dev/desktop-features-test.py /tmp/m0-cli/node_modules/.bin/opencode2`
-    passed.
-- **Exceptions**: `shellcheck` is not installed locally (`/opt/homebrew/bin/shellcheck`
-  missing; sandbox returned `operation not permitted` on `shellcheck`); no `.sh`
-  files were modified. Apple `ld` emits the existing compact-unwind debug warning.
+    `cargo test --workspace --locked` passed (`17 passed; 0 failed; 5 ignored`).
+    Covers FIFO permission deny/allow/disconnect/stale-404/late-receipt,
+    tool elapsed time/4 KiB UTF-8 truncation/ANSI strip/unsupported blocks,
+    `⌘K`/`⌘M`/`⌘L`/`Escape` shortcuts, session filtering, text selection,
+    dark + light mode, resize (`1080×720` → `760×540`), and a 200-message
+    conversation with a 50 KiB tool output.
+  - From root: `python3 dev/m4-protocol-test.py /tmp/m0-cli/node_modules/.bin/opencode2`
+    passed (2.99s): `lookup_note` ran without prompting (1 call logged, elapsed
+    time + nested name extracted); `confirm_action` denied via `"reject"` left
+    `0` executions in `mcp.log`; SSE drop while unresolved restored the pending
+    request on reconnect; `"once"` executed `confirm_action` **exactly once**
+    and captured text + `note://demo/item`; double-reply returned `404`.
+  - Regressions passed: `python3 dev/m3-protocol-test.py /tmp/m0-cli/node_modules/.bin/opencode2 --workbench --stream`,
+    `python3 dev/desktop-features-test.py /tmp/m0-cli/node_modules/.bin/opencode2`,
+    and `py_compile` across all modified/new Python scripts.
+- **Exceptions**: `shellcheck` is not installed locally (no `.sh` files
+  modified). Apple `ld` emits the existing compact-unwind debug warning.
+  System clipboard copy (`⌘C`) and native OS `⌘` shortcut dispatch / resizing
+  were not manually exercised in a live window; headless Rune verified
+  `handle_key`, text selection, dark/light `Env`, and two viewport sizes.
 - **Remaining risks / blockers**:
-  - Live LiteLLM gateway verification (request ID correlation, approved aliases,
-    streaming, cancellation, tool calling, expired auth, rate limits, outage,
-    and disallowed-model enforcement on the real gateway) is blocked on company
-    gateway config and a dedicated dev identity.
-  - OpenCode 2.2.6 `POST /api/session/{id}/model` returns `204` for unknown
-    models and `/api/model` echoes provider `settings` (including `apiKey`);
-    enforce routing on the server (`enabled_providers`, `model`, `small_model`)
-    and gateway, and never log raw `/api/model` responses.
-  - `session-view` renders `Assistant.error` messages returned by OpenCode
-    history directly in the timeline; only Workbench's status banner is
-    sanitized by `models::inference_error`.
-- **Next smallest task**: Obtain the approved LiteLLM config, server-side
-  `LITELLM_VIRTUAL_KEY`, and alias IDs; run the live M3 checklist against the
-  company gateway and record the sanitized gateway request ID evidence before
-  starting M4.
+  - Internal tester walkthrough, approved company dev MCP server test, and
+    live LiteLLM gateway verification (from M3) require human/company access.
+  - Only `Allow once` and `Deny` are implemented (no `Always` rule saving).
+  - Unsaved drafts remain in memory only.
+- **Next smallest task**: Run the first-release workflow with an internal
+  tester against an approved dev MCP server and LiteLLM gateway, or begin M5
+  packaging prep.
+
+## M3 · Validate the internal inference path
+
+Committed on `feat/rune-workbench-m3` (`bb5fd86`). **Fixture checks passed;
+live LiteLLM gateway verification pending**. Native `SESSION MODEL` selector
+(after evaluating `opencode-pickers`), sanitized `401`/`403`/`429`/`503` and
+`provider.no-route` handling (including `session.retry.scheduled`),
+`WORKBENCH_PROVIDER` fail-closed filter, sanitized
+[opencode-litellm.example.json](examples/opencode-litellm.example.json), and
+real OpenCode 2.2.6 fixture harness all passed. See [protocol notes](protocol.md).
 
 ## M2 · Send, stream, cancel and recover
 

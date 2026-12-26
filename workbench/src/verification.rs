@@ -260,6 +260,7 @@ fn reject_non_loopback_and_embedded_credentials() {
     }
 }
 
+mod m4;
 mod streaming;
 
 #[test]

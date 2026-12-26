@@ -320,6 +320,7 @@ fn no_retry_until_authoritative_admission_check() {
     let mut snapshot = Snapshot {
         catalog: Ok(Default::default()),
         talk: Transcript::new(SESSION.into(), vec![]),
+        tools: vec![],
         active: false,
         permissions: vec![json!({"id":"permission"})],
         inbox: vec![],

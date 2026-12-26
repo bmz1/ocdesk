@@ -41,6 +41,9 @@ pub struct Sessions {
     receipts: mpsc::Receiver<(Ticket, Receipt)>,
     pub creating: bool,
     pub show_models: bool,
+    pub show_tools: bool,
+    pub expanded_tools: std::collections::HashSet<String>,
+    pub search_open: bool,
     pub now: i64,
     jobs: mpsc::Sender<(Ticket, Job)>,
     results: mpsc::Receiver<(Ticket, ResultMessage)>,
@@ -90,6 +93,9 @@ impl Sessions {
             receipts,
             creating: false,
             show_models: false,
+            show_tools: false,
+            expanded_tools: std::collections::HashSet::new(),
+            search_open: false,
             now: 0,
             jobs,
             results,
@@ -145,6 +151,7 @@ impl Sessions {
         for turn in self.turns.values_mut() {
             turn.switching = false;
             turn.model_error = None;
+            turn.permissions.abandon_sending();
             if turn.pending.is_some() {
                 turn.phase = Phase::Checking
             }
@@ -168,6 +175,7 @@ impl Sessions {
         }
 
         self.show_models = false;
+        self.expanded_tools.clear();
         self.ticket.project = project.into();
         let mut matches = self.index.sessions.iter().filter(|s| s.project == project);
         let selected = session
@@ -305,6 +313,9 @@ impl Sessions {
             }
             Incoming::StreamDown(_) | Incoming::Unanswered(_) => {
                 self.online = false;
+                for turn in self.turns.values_mut() {
+                    turn.permissions.abandon_sending();
+                }
                 if let Some(t) = talk {
                     self.projection.gaps = t.open_steps();
                 }
@@ -431,6 +442,43 @@ impl Sessions {
             self.write(move |s, sid| Receipt::Prompt(id.clone(), s.prompt(sid, &id, &text)));
         }
     }
+    #[cfg(test)]
+    pub fn set_fixture_selection(&mut self, project: &str, session: &str) {
+        self.ticket.project = project.into();
+        self.ticket.session = session.into();
+    }
+
+    pub fn filtered_sessions<'a>(&'a self, query: &str) -> Vec<&'a crate::connection::Entry> {
+        let q = query.trim().to_ascii_lowercase();
+        self.index
+            .sessions
+            .iter()
+            .filter(|s| {
+                s.project == self.project()
+                    && (q.is_empty()
+                        || s.title.to_ascii_lowercase().contains(&q)
+                        || s.id.to_ascii_lowercase().contains(&q))
+            })
+            .collect()
+    }
+
+    pub fn decide_permission(&mut self, request_id: String, decision: &'static str) -> bool {
+        if !self.online || !crate::permissions::valid_decision(decision) {
+            return false;
+        }
+        let Some(turn) = self.turns.get_mut(&self.ticket.session) else {
+            return false;
+        };
+        if !turn.permissions.begin_reply(&request_id) {
+            return false;
+        }
+        let id = request_id.clone();
+        self.write(move |s, session| {
+            Receipt::Permission(id.clone(), s.reply_permission(session, &id, decision))
+        });
+        true
+    }
+
     pub fn stop(&mut self) {
         if let Some(t) = self.turns.get_mut(&self.ticket.session)
             && t.phase == Phase::Running
@@ -490,6 +538,12 @@ impl Sessions {
                     if selected {
                         self.refresh()
                     }
+                }
+            }
+            Receipt::Permission(id, result) => {
+                turn.permissions.finish_reply(&id, result);
+                if selected {
+                    self.refresh()
                 }
             }
         }
