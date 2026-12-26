@@ -1,8 +1,10 @@
 mod composer;
 mod connection;
 mod models;
+mod permissions;
 mod sessions;
 mod stream;
+mod tools;
 mod turn;
 use opencode_kit::model::{Transcript, parse_messages};
 use rune::{App, AppSpec, Cx, El, Key, Tx, col, row, text};
@@ -41,6 +43,7 @@ struct Workbench {
     talk: Option<Transcript>,
     live: Option<Sessions>,
     drafts: composer::Drafts,
+    search: rune::TextEdit,
     wake: Option<rune::Waker>,
     headless: bool,
     base_ms: i64,
@@ -74,7 +77,7 @@ impl TimelineHost for Workbench {
     session_view::delegate_view_state!(view);
 }
 
-fn sidebar(live: &Sessions, p: &session_view::palette::Pal) -> El {
+fn sidebar(live: &Sessions, search: &rune::TextEdit, p: &session_view::palette::Pal) -> El {
     let mut list = col()
         .key("navigation")
         .w(255.0)
@@ -177,12 +180,44 @@ fn sidebar(live: &Sessions, p: &session_view::palette::Pal) -> El {
         );
     }
     list = list.child(text("RECENT SESSIONS").color(p.muted));
-    for session in live
-        .index
-        .sessions
-        .iter()
-        .filter(|s| s.project == live.project())
-    {
+    if live.search_open || !search.text.is_empty() {
+        list = list.child(
+            col()
+                .key("session-search-box")
+                .w_full()
+                .padding(6.)
+                .radius(6.)
+                .fill(p.layer1)
+                .child(
+                    rune::text_input(search, rune::TextStyle::new(13., 400.))
+                        .key("session-search")
+                        .w_full()
+                        .on_edit(|s: &mut Workbench| &mut s.search),
+                ),
+        );
+    } else {
+        list = list.child(
+            button(
+                "session-search-toggle".into(),
+                "Search sessions  ⌘K".into(),
+                false,
+            )
+            .on_press(|s: &mut Workbench, tx: &mut Tx| {
+                if let Some(live) = &mut s.live {
+                    live.search_open = true;
+                    live.show_models = false;
+                }
+                s.search.focused = true;
+                session_view::composer::ComposerHost::composer_edit_mut(s).focused = false;
+                tx.focus("session-search", false);
+            }),
+        );
+    }
+    let matches = live.filtered_sessions(&search.text);
+    if matches.is_empty() && !search.text.trim().is_empty() {
+        list = list.child(text("No matching sessions").color(p.muted));
+    }
+    for session in matches {
         let id = session.id.clone();
         let project = session.project.clone();
         list = list.child(
@@ -194,7 +229,223 @@ fn sidebar(live: &Sessions, p: &session_view::palette::Pal) -> El {
             .on_press(move |s: &mut Workbench, _: &mut Tx| s.select(Some((&project, Some(&id))))),
         );
     }
+    list = list.child(text("⌘N new · ⌘K search · ⌘M model · ⌘L focus").color(p.muted));
     list
+}
+
+fn permission_card(online: bool, turn: &turn::Turn, p: &session_view::palette::Pal) -> Option<El> {
+    let req = turn.permissions.current()?;
+    let total = turn.permissions.len();
+    let heading = if total > 1 {
+        format!("Permission required (1 of {total})")
+    } else {
+        "Permission required".into()
+    };
+    let mut card = col()
+        .key("permission-card")
+        .w_full()
+        .padding(10.)
+        .gap(6.)
+        .fill(p.layer1)
+        .radius(8.)
+        .child(
+            text(heading)
+                .font(rune::TextStyle::new(13., 600.))
+                .color(p.text),
+        )
+        .child(text(format!("Action: {}", req.action)).color(p.text));
+    if !req.resources.is_empty() {
+        card = card.child(text(format!("Target: {}", req.resources.join(", "))).color(p.muted));
+    }
+    if !req.message.is_empty() {
+        card = card.child(text(req.message.clone()).color(p.muted));
+    }
+    for (k, v) in &req.arguments {
+        card = card.child(text(format!("{k}: {v}")).color(p.muted));
+    }
+    match req.reply {
+        permissions::ReplyState::Sending => {
+            card = card.child(text("Sending decision…").color(p.muted));
+        }
+        permissions::ReplyState::Failed(msg) => {
+            card = card.child(text(msg).color(p.text));
+        }
+        permissions::ReplyState::Idle => {}
+    }
+    let can_reply = online && !req.is_sending();
+    let allow_id = req.id.clone();
+    let deny_id = req.id.clone();
+    let btn = |key: &'static str, label: &'static str| {
+        col()
+            .key(key)
+            .padding(6.)
+            .radius(6.)
+            .fill(if can_reply { p.pressed } else { p.bg_deep })
+            .child(text(label).color(if can_reply { p.text } else { p.muted }))
+    };
+    let mut actions = row().gap(8.);
+    let mut allow = btn("permission-allow-once", "Allow once");
+    let mut deny = btn("permission-deny", "Deny");
+    if can_reply {
+        allow = allow.on_press(move |s: &mut Workbench, _: &mut Tx| {
+            if let Some(live) = &mut s.live {
+                live.decide_permission(allow_id.clone(), "once");
+            }
+        });
+        deny = deny.on_press(move |s: &mut Workbench, _: &mut Tx| {
+            if let Some(live) = &mut s.live {
+                live.decide_permission(deny_id.clone(), "reject");
+            }
+        });
+    }
+    actions = actions.child(deny).child(allow);
+    Some(card.child(actions))
+}
+
+fn tools_panel(live: &Sessions, turn: &turn::Turn, p: &session_view::palette::Pal) -> El {
+    let mut panel = col()
+        .key("tools-panel")
+        .w_full()
+        .max_h(220.)
+        .scroll(rune::ScrollSpec {
+            stick_bottom: false,
+        })
+        .padding(8.)
+        .gap(6.)
+        .fill(p.bg_deep)
+        .radius(6.);
+    if turn.tools.is_empty() {
+        return panel.child(text("No tool calls in this session").color(p.muted));
+    }
+    for tool in &turn.tools {
+        let open = live.expanded_tools.contains(&tool.id);
+        let toggle_id = tool.id.clone();
+        let header = format!(
+            "{} {}  ·  {}  ·  {}",
+            if open { "▾" } else { "▸" },
+            tool.display_name(),
+            tool.status,
+            tool.elapsed_label()
+        );
+        let mut entry = col()
+            .key(format!("tool-entry-{}", tool.id))
+            .w_full()
+            .padding(6.)
+            .radius(6.)
+            .fill(p.layer1)
+            .gap(4.)
+            .child(
+                col()
+                    .key(format!("tool-toggle-{}", tool.id))
+                    .w_full()
+                    .on_press(move |s: &mut Workbench, _: &mut Tx| {
+                        if let Some(live) = &mut s.live
+                            && !live.expanded_tools.remove(&toggle_id)
+                        {
+                            live.expanded_tools.insert(toggle_id.clone());
+                        }
+                    })
+                    .child(text(header).color(p.text))
+                    .children(
+                        (!tool.summary.is_empty())
+                            .then(|| text(tool.summary.clone()).color(p.muted)),
+                    ),
+            );
+        if open {
+            if !tool.output.is_empty() {
+                let mut body = tool.output.clone();
+                if tool.truncated {
+                    body.push_str(&format!(
+                        "\n… (truncated, {} bytes total)",
+                        tool.output_bytes
+                    ));
+                }
+                entry = entry.child(text(body).color(p.text));
+            }
+            for raw in &tool.unsupported {
+                entry = entry.child(text(raw.clone()).color(p.muted));
+            }
+            if tool.output.is_empty() && tool.unsupported.is_empty() {
+                entry = entry.child(text("(no output)").color(p.muted));
+            }
+        }
+        panel = panel.child(entry);
+    }
+    panel
+}
+
+fn handle_key(s: &mut Workbench, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    if ev.key == Key::Escape {
+        if s.view.diagram.is_open() {
+            session_view::diagram::close(s, tx);
+            return true;
+        }
+        if let Some(live) = &mut s.live {
+            if live.show_models {
+                live.show_models = false;
+                return true;
+            }
+            if live.search_open || !s.search.text.is_empty() {
+                live.search_open = false;
+                s.search = rune::TextEdit::new("");
+                return true;
+            }
+        }
+        return false;
+    }
+    if !ev.mods.cmd || ev.mods.alt || ev.mods.ctrl || ev.mods.shift {
+        return false;
+    }
+    if session_view::composer::ComposerHost::composer_edit(s).is_composing()
+        || s.search.is_composing()
+    {
+        return false;
+    }
+    let Key::Text(ch) = &ev.key else {
+        return false;
+    };
+    match ch.to_ascii_lowercase().as_str() {
+        "n" => {
+            if let Some(live) = &mut s.live {
+                live.create();
+                return true;
+            }
+            false
+        }
+        "k" => {
+            if let Some(live) = &mut s.live {
+                live.search_open = !live.search_open;
+                live.show_models = false;
+                if live.search_open {
+                    s.search.focused = true;
+                    session_view::composer::ComposerHost::composer_edit_mut(s).focused = false;
+                    tx.focus("session-search", false);
+                } else {
+                    s.search = rune::TextEdit::new("");
+                    s.search.focused = false;
+                }
+                return true;
+            }
+            false
+        }
+        "m" => {
+            if let Some(live) = &mut s.live {
+                live.show_models = !live.show_models;
+                return true;
+            }
+            false
+        }
+        "l" => {
+            if let Some(live) = &mut s.live {
+                live.show_models = false;
+            }
+            s.search.focused = false;
+            session_view::composer::ComposerHost::composer_edit_mut(s).focused = true;
+            tx.focus("composer", false);
+            true
+        }
+        _ => false,
+    }
 }
 
 impl Workbench {
@@ -251,7 +502,7 @@ fn render(s: &Workbench, cx: &mut Cx<Workbench>) -> El {
     session_view::scroller::set_device_scale(cx.env().scale);
     let p = &pal(cx.system_dark());
     let sidebar = if let Some(live) = &s.live {
-        sidebar(live, p)
+        sidebar(live, &s.search, p)
     } else {
         col()
             .key("sidebar")
@@ -316,7 +567,22 @@ fn render(s: &Workbench, cx: &mut Cx<Workbench>) -> El {
                     let turn = live.turn();
                     let phase = turn.map_or(&turn::Phase::Idle, |t| &t.phase);
                     let count = turn.map_or(0, |t| t.permissions.len());
+                    let tool_count = turn.map_or(0, |t| t.tools.len());
                     let mut bar = row().gap(12.).child(text(phase.label()).color(p.muted));
+                    if tool_count > 0 || live.show_tools {
+                        let label = if live.show_tools {
+                            format!("Hide tools ({tool_count})")
+                        } else {
+                            format!("Tools ({tool_count})")
+                        };
+                        bar = bar.child(text(label).key("tools-toggle").color(p.text).on_press(
+                            |s: &mut Workbench, _: &mut Tx| {
+                                if let Some(live) = &mut s.live {
+                                    live.show_tools = !live.show_tools;
+                                }
+                            },
+                        ));
+                    }
                     if count > 0 {
                         bar = bar.child(text(format!("{count} pending permissions")).color(p.text))
                     }
@@ -332,7 +598,19 @@ fn render(s: &Workbench, cx: &mut Cx<Workbench>) -> El {
                     }
                     col()
                         .w_full()
+                        .padding(8.)
+                        .gap(6.)
                         .center()
+                        .children(turn.and_then(|t| permission_card(live.online, t, p)))
+                        .children(
+                            turn.and_then(|t| t.permissions.notice)
+                                .map(|msg| text(msg).key("permission-notice").color(p.muted)),
+                        )
+                        .children(
+                            live.show_tools
+                                .then(|| turn.map(|t| tools_panel(live, t, p)))
+                                .flatten(),
+                        )
                         .children(turn.and_then(|t| {
                             let hint = t.model_error.or_else(|| {
                                 (!t.switching && !t.model_ready())
@@ -358,6 +636,7 @@ fn workbench() -> Workbench {
         talk: Some(fixture()),
         live: None,
         drafts: Default::default(),
+        search: rune::TextEdit::new(""),
         wake: None,
         headless: false,
         base_ms: NOW,
@@ -377,13 +656,7 @@ fn main() {
             s.setup(wake, headless, std::env::var("WORKBENCH_SERVER").ok());
         }),
         poll: Some(poll),
-        on_key: Some(|s, ev, tx| {
-            if ev.key == Key::Escape && s.view.diagram.is_open() {
-                session_view::diagram::close(s, tx);
-                return true;
-            }
-            false
-        }),
+        on_key: Some(handle_key),
         ..AppSpec::new("Rune Workbench", (1080.0, 720.0), workbench, render)
     };
     App::new(spec).gpu_backend(rune::GpuBackend::Metal).run();

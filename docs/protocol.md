@@ -127,6 +127,27 @@ at [opencode-litellm.example.json](examples/opencode-litellm.example.json).
 `model_error` only uses HTTP status codes and structured `error.type` values,
 never upstream `message` or `response.body`.
 
+## Tool details, MCP permissions, and shortcuts (M4)
+
+| Endpoint / Event | Contract verified against 2.2.6 |
+| --- | --- |
+| `POST /api/session/{id}/permission/{requestID}/reply` | Sends `{"decision": "once" \| "reject"}`. Returns `204` once; stale or already-resolved IDs return `404` (`PermissionNotFoundError`), mapped to `Failure::Stale`. |
+| `permission.asked` / `permission.replied` | Parsed with `opencode_kit::model::parse_permission` into FIFO queue (`workbench/src/permissions.rs`). Code Mode MCP permissions use underscore actions (e.g. `devmcp_confirm_action`) with arguments under `metadata.input`. |
+| `GET /api/mcp?location[directory]=…` | Lists MCP servers configured via `{"mcp": {"servers": {…}}}` in `opencode.jsonc`; `/api/location/reload` reloads project config. |
+| `GET /api/session/{id}/message?order=asc` | Tool parts carry `time.{created,ran,completed}`, `state.metadata.toolCalls` (nested Code Mode MCP calls), and `state.content`. Workbench extracts bounded plain-text summaries/outputs (4096 chars, ANSI/control stripped) and renders non-`text` blocks as `[unsupported content: <type>] …` in a collapsible `Tools (N)` panel without duplicating the full transcript. |
+
+Permissions never infer approval from closing dialogs, switching sessions, or
+disconnecting. Disconnect resets in-flight `Sending` back to `Idle` and
+reconnect restores unresolved requests from REST. Keyboard shortcuts use `⌘`
+(ignored during IME composition): `⌘N` new session, `⌘K` session search,
+`⌘M` model menu, `⌘L` focus composer, and `Escape` to close overlays/menus/search.
+
+Run the isolated MCP harness from the repository root:
+
+```sh
+python3 dev/m4-protocol-test.py /tmp/m0-cli/node_modules/.bin/opencode2
+```
+
 ## Evidence
 
 Run the opt-in check from the repository root with the pinned CLI.

@@ -41,7 +41,8 @@ pub struct Turn {
     pub model_error: Option<&'static str>,
     pub phase: Phase,
     pub pending: Option<(String, String)>,
-    pub permissions: Vec<Value>,
+    pub permissions: crate::permissions::Permissions,
+    pub tools: Vec<crate::tools::ToolRow>,
 }
 impl Turn {
     // Don't submit on the previous model after an unsuccessful switch.
@@ -66,7 +67,8 @@ impl Turn {
                 self.model_error = Some(e.label());
             }
         }
-        self.permissions = s.permissions.clone();
+        self.permissions.reconcile(&s.permissions);
+        self.tools = s.tools.clone();
         if let Some((id, _)) = &self.pending {
             if s.talk.messages.iter().any(|m| m.id() == id)
                 || s.inbox
@@ -98,6 +100,8 @@ impl Turn {
             self.pending = None;
         }
         match kind {
+            "permission.asked" => self.permissions.asked(data),
+            "permission.replied" => self.permissions.replied(data),
             "session.execution.started" if self.phase != Phase::Stopping => {
                 self.phase = Phase::Running
             }
@@ -127,4 +131,5 @@ pub enum Receipt {
     Prompt(String, Result<(), Failure>),
     Stop(Result<bool, Failure>),
     Create(Result<Entry, Failure>),
+    Permission(String, Result<(), Failure>),
 }

@@ -14,6 +14,7 @@ pub enum Failure {
     Denied,
     RateLimited,
     Unavailable,
+    Stale,
 }
 
 impl Failure {
@@ -37,6 +38,7 @@ impl Failure {
             Self::Denied => "Access denied · Check model permissions",
             Self::RateLimited => "Rate limited · Try again later",
             Self::Unavailable => "Service unavailable · Try again later",
+            Self::Stale => "Permission already resolved or expired",
             Self::TooLarge => "Session exceeds read limit",
         }
     }
@@ -210,14 +212,24 @@ impl Server {
         Ok(Index { projects, sessions })
     }
 
+    #[cfg(test)]
     pub fn history(&self, id: &str) -> Result<Transcript, Failure> {
+        Ok(self.history_with_tools(id)?.0)
+    }
+
+    fn history_with_tools(
+        &self,
+        id: &str,
+    ) -> Result<(Transcript, Vec<crate::tools::ToolRow>), Failure> {
         validate(id)?;
         let mut messages = Vec::new();
+        let mut tools = Vec::new();
         self.pages(&format!("/api/session/{id}/message"), "order=asc", |page| {
+            crate::tools::extract_from_page(page, &mut tools);
             messages.extend(parse_messages(page));
             Ok(())
         })?;
-        Ok(Transcript::new(id.to_owned(), messages))
+        Ok((Transcript::new(id.to_owned(), messages), tools))
     }
 }
 
@@ -236,6 +248,7 @@ fn validate(id: &str) -> Result<(), Failure> {
 pub struct Snapshot {
     pub catalog: Result<Catalog, Failure>,
     pub talk: Transcript,
+    pub tools: Vec<crate::tools::ToolRow>,
     pub active: bool,
     pub permissions: Vec<Value>,
     pub inbox: Vec<Value>,
@@ -280,7 +293,7 @@ impl Server {
     }
 
     pub fn snapshot(&self, id: &str) -> Result<Snapshot, Failure> {
-        let talk = self.history(id)?;
+        let (talk, tools) = self.history_with_tools(id)?;
         let active = self.get("/api/session/active")?["data"]
             .as_object()
             .ok_or(Failure::Incompatible)?
@@ -294,10 +307,48 @@ impl Server {
         Ok(Snapshot {
             catalog: self.catalog(id),
             talk,
+            tools,
             active,
             permissions: list("permission")?,
             inbox: list("inbox")?,
         })
+    }
+
+    pub fn reply_permission(
+        &self,
+        session: &str,
+        request_id: &str,
+        decision: &str,
+    ) -> Result<(), Failure> {
+        validate(session)?;
+        validate(request_id)?;
+        if !crate::permissions::valid_decision(decision) {
+            return Err(Failure::Incompatible);
+        }
+        let mut req = self
+            .agent
+            .post(format!(
+                "http://{}/api/session/{session}/permission/{request_id}/reply",
+                self.address
+            ))
+            .header("Content-Type", "application/json");
+        if let Some(auth) = &self.auth {
+            req = req.header("Authorization", auth);
+        }
+        let response = req
+            .send(
+                serde_json::json!({"decision": decision})
+                    .to_string()
+                    .as_bytes(),
+            )
+            .map_err(|error| match error {
+                ureq::Error::StatusCode(404) => Failure::Stale,
+                other => Failure::http(other),
+            })?;
+        if !response.status().is_success() {
+            return Err(Failure::Incompatible);
+        }
+        Ok(())
     }
 
     fn post(&self, path: &str, body: Value) -> Result<Value, Failure> {

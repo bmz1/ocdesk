@@ -213,6 +213,10 @@ class Handler(BaseHTTPRequestHandler):
                 stream_text("Thinking about the tool output.", "reasoning_content")
                 stream_text("The tool finished. Output was:\n\n```\n" + str(msgs[-1].get("content"))[:400] + "\n```\n")
                 chunk({}, "stop")
+            elif os.environ.get("WORKBENCH_M4_MCP") == "1" and "mcp:lookup" in user:
+                tool_call("execute", {"code": "return await tools.devmcp.lookup_note({ key: 'alpha' });"})
+            elif os.environ.get("WORKBENCH_M4_MCP") == "1" and "mcp:action" in user:
+                tool_call("execute", {"code": "return await tools.devmcp.confirm_action({ target: 'sandbox-item-1' });"})
             elif "tool:sleep" in user:
                 stream_text("Starting a long command.\n")
                 tool_call(pick("shell", "bash"), {"command": "sleep 20 && echo slept", "description": "Wait a while"})
